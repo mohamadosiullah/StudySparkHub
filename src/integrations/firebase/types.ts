@@ -1,7 +1,32 @@
+export type NoteAiStatus =
+  | "Pending Analysis"
+  | "Under AI Review"
+  | "Approved"
+  | "Rejected"
+  | "Duplicate Detected";
+
+export interface PointsConfig {
+  registration_points: number;
+  note_upload_points: number;
+  referral_points: number;
+  note_download_points: number;
+}
+
+export const DEFAULT_POINTS_CONFIG: PointsConfig = {
+  registration_points: 50,
+  note_upload_points: 30,
+  referral_points: 40,
+  note_download_points: 5,
+};
+
 export interface UserProfile {
   id?: string;
   user_id: string;
   ssid?: string;
+  referral_code?: string;
+  referred_by?: string | null;
+  total_points?: number;
+  referrals_count?: number;
   email: string;
   full_name: string;
   role: "admin" | "student";
@@ -43,10 +68,24 @@ export interface NoteItem {
   description?: string;
   file_url: string;
   file_name?: string;
+  file_size?: number;
   user_id: string;
   uploader_name?: string;
   is_approved: boolean;
+  ai_status?: NoteAiStatus;
+  file_hash?: string;
+  text_fingerprint?: string;
+  extracted_summary?: string;
+  detected_subject?: string;
+  detected_topic?: string;
+  ai_review_reason?: string;
+  matched_note_id?: string | null;
+  matched_note_title?: string | null;
+  similarity_score?: number;
+  quality_score?: number;
+  ocr_preview?: string;
   created_at: string;
+  updated_at?: string;
   views_count?: number;
   downloads_count?: number;
 }
@@ -138,6 +177,10 @@ export interface ChatRequestItem {
 
 export interface SiteSettingsItem {
   id?: string;
+  website_name?: string;
+  copyright_year?: string;
+  copyright_text?: string;
+  points_config?: PointsConfig;
   founder_name: string;
   founder_photo_url: string | null;
   founder_institution: string;
@@ -162,4 +205,59 @@ export interface PublicAnswerItem {
   author_name: string;
   answer: string;
   created_at: string;
+}
+
+export type PointActionType =
+  | "registration"
+  | "note_upload"
+  | "referral"
+  | "note_download"
+  | "admin_adjustment";
+
+export interface PointTransactionItem {
+  id: string;
+  user_id: string;
+  action_type: PointActionType;
+  points: number;
+  description: string;
+  reference_id?: string;
+  related_user_id?: string;
+  created_at: string;
+}
+
+export interface ReferralRecordItem {
+  id: string;
+  referrer_id: string;
+  referred_id: string;
+  referred_name?: string;
+  referred_email?: string;
+  referral_code: string;
+  points_awarded: number;
+  status: "completed";
+  created_at: string;
+}
+
+export interface NoteDownloadItem {
+  id: string;
+  note_id: string;
+  downloader_id: string;
+  uploader_id: string;
+  points_awarded: number;
+  created_at: string;
+}
+
+export interface AnnualAwardItem {
+  id: string;
+  year: number;
+  user_id: string;
+  full_name: string;
+  ssid?: string;
+  avatar_url?: string | null;
+  total_points: number;
+  notes_uploaded: number;
+  downloads_received: number;
+  referrals_count: number;
+  badge_title: string;
+  published_at: string;
+  is_auto_calculated?: boolean;
 }

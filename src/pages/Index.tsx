@@ -32,15 +32,17 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import heroBg from "@/assets/hero-bg.jpg";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/use-toast";
 import { motion } from "framer-motion";
+import TopContributorCard from "@/components/TopContributorCard";
+import HomeLeaderboardSection from "@/components/HomeLeaderboardSection";
 import {
   getApprovedNotes,
   getActiveNotices,
-  getAllUsers,
+  getLeaderboardDataset,
   getUserFavorites,
   toggleFavorite,
   getPublicQuestions,
@@ -49,6 +51,12 @@ import {
   addPublicAnswer,
   getReviews
 } from "@/integrations/firebase/db";
+import {
+  computeAnnualAwardWinner,
+  computeStudentMetrics,
+  getTopContributorOfMonth,
+  getYearNumber,
+} from "@/utils/rewards";
 import type { PublicQuestionItem, PublicAnswerItem, ReviewItem } from "@/integrations/firebase/types";
 
 const subjects = [
@@ -94,9 +102,9 @@ const Index = () => {
     queryFn: () => getReviews(),
   });
 
-  const { data: usersList = [] } = useQuery({
-    queryKey: ["users-list"],
-    queryFn: () => getAllUsers(),
+  const { data: leaderboardData, isLoading: loadingLeaderboard } = useQuery({
+    queryKey: ["leaderboard-dataset"],
+    queryFn: () => getLeaderboardDataset(),
   });
 
   const { data: favorites = [] } = useQuery({
@@ -167,19 +175,29 @@ const Index = () => {
     toast({ title: "Answer posted!" });
   };
 
-  // Find top contributor from notes
-  const noteAuthorCounts: Record<string, { name: string; count: number; avatar?: string | null }> = {};
-  recentNotes.forEach((n) => {
-    const author = n.uploader_name || "Community Member";
-    if (!noteAuthorCounts[author]) {
-      noteAuthorCounts[author] = { name: author, count: 0 };
-    }
-    noteAuthorCounts[author].count += 1;
-  });
-  const topContributorName = Object.keys(noteAuthorCounts).sort(
-    (a, b) => noteAuthorCounts[b].count - noteAuthorCounts[a].count
-  )[0];
-  const topContributor = topContributorName ? noteAuthorCounts[topContributorName] : null;
+  const currentYear = getYearNumber();
+
+  const studentMetrics = useMemo(() => {
+    if (!leaderboardData) return [];
+    return computeStudentMetrics({
+      users: leaderboardData.users,
+      notes: leaderboardData.notes,
+      transactions: leaderboardData.transactions,
+      referrals: leaderboardData.referrals,
+    });
+  }, [leaderboardData]);
+
+  const topContributor = useMemo(
+    () => getTopContributorOfMonth(studentMetrics),
+    [studentMetrics]
+  );
+
+  const annualAward = useMemo(() => {
+    const stored = (leaderboardData?.annualAwards || []).find(
+      (a) => Number(a.year) === currentYear
+    );
+    return computeAnnualAwardWinner(studentMetrics, currentYear, stored || null);
+  }, [leaderboardData?.annualAwards, studentMetrics, currentYear]);
 
   return (
     <div className="min-h-screen">
@@ -189,7 +207,7 @@ const Index = () => {
           name="description"
           content="Free curated study notes, important questions, peer reviews, and resources across Physics, Chemistry, Math, Biology, CS, English and Nepali."
         />
-        <link rel="canonical" href="https://studysparknote.lovable.app/" />
+        <link rel="canonical" href="https://studyspark.mohamadosiullah.com.np/" />
         <meta property="og:title" content="StudySpark — Curated Notes & Study Materials" />
         <meta property="og:description" content="Free curated study notes, important questions, and resources across multiple subjects — built by students, for students." />
       </Helmet>
@@ -240,32 +258,11 @@ const Index = () => {
         </div>
       </section>
 
-      {/* Top Contributor Banner */}
-      {topContributor && (
-        <motion.section
-          initial={{ opacity: 0, y: 15 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.2, duration: 0.5 }}
-          className="py-4 bg-accent/10 border-b border-border"
-        >
-          <div className="section-container flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent text-accent-foreground font-bold shadow-xs">
-                <Trophy className="h-5 w-5" />
-              </div>
-              <div>
-                <p className="text-xs font-semibold text-accent uppercase tracking-wider">Top Contributor of the Month</p>
-                <p className="text-sm font-bold text-foreground">{topContributor.name} — {topContributor.count} curated chapters shared</p>
-              </div>
-            </div>
-            <Link to="/upload-notes">
-              <Button size="sm" variant="outline" className="text-xs hidden sm:flex hover:bg-accent/10">
-                Upload & Become Top Contributor
-              </Button>
-            </Link>
-          </div>
-        </motion.section>
-      )}
+      {/* Top Contributor of the Month */}
+      <TopContributorCard
+        contributor={topContributor}
+        loading={loadingLeaderboard}
+      />
 
       {/* Active Notices */}
       {notices.length > 0 && (
@@ -377,6 +374,13 @@ const Index = () => {
           </div>
         </div>
       </section>
+
+      {/* Student Leaderboard & Year of the Best Student Award */}
+      <HomeLeaderboardSection
+        metrics={studentMetrics}
+        annualAward={annualAward}
+        loading={loadingLeaderboard}
+      />
 
       {/* Community Q&A Board */}
       <section className="py-20">

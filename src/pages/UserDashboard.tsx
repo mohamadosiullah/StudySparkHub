@@ -31,7 +31,16 @@ import {
   KeyRound,
   ShieldCheck,
   Eye,
-  Download
+  EyeOff,
+  Download,
+  Award,
+  Trophy,
+  Gift,
+  Copy,
+  Share2,
+  Sparkles,
+  CheckCircle2,
+  AlertCircle
 } from "lucide-react";
 import {
   getUserNotes,
@@ -42,7 +51,12 @@ import {
   updateChatRequestStatus,
   getAllUsers,
   searchApprovedNotes,
-  getAllNotices
+  getAllNotices,
+  getUserPointTransactions,
+  getUserReferrals,
+  getSiteSettings,
+  recordNoteDownload,
+  incrementNoteView
 } from "@/integrations/firebase/db";
 import { storage } from "@/integrations/firebase/config";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
@@ -56,8 +70,13 @@ import {
 } from "@/components/DashboardSkeletons";
 import { DocumentViewerModal } from "@/components/DocumentViewerModal";
 import { downloadNoteDocument } from "@/utils/fileUtils";
+import {
+  generateReferralCode,
+  getNoteEffectiveAiStatus,
+  normalizePointsConfig,
+} from "@/utils/rewards";
 
-type UserTab = "overview" | "notes" | "favorites" | "questions" | "warnings" | "chat" | "settings" | "security";
+type UserTab = "overview" | "notes" | "favorites" | "rewards" | "questions" | "warnings" | "chat" | "settings" | "security";
 
 const UserDashboard = () => {
   const { user, profile, updateProfileData, updateUserPassword, signOut, isAdmin } = useAuth();
@@ -83,9 +102,17 @@ const UserDashboard = () => {
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showOldPassword, setShowOldPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const hasPasswordProvider = Boolean(
+    user?.providerData?.some((p) => p.providerId === "password")
+  );
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -194,6 +221,46 @@ const UserDashboard = () => {
     queryFn: () => getAllUsers(),
   });
 
+  const { data: myPointTransactions = [] } = useQuery({
+    queryKey: ["my-point-transactions", user?.uid],
+    enabled: !!user,
+    queryFn: () => (user ? getUserPointTransactions(user.uid) : []),
+  });
+
+  const { data: myReferrals = [] } = useQuery({
+    queryKey: ["my-referrals", user?.uid],
+    enabled: !!user,
+    queryFn: () => (user ? getUserReferrals(user.uid) : []),
+  });
+
+  const { data: siteSettings } = useQuery({
+    queryKey: ["site-settings"],
+    queryFn: getSiteSettings,
+    staleTime: 60_000,
+  });
+
+  const pointsConfig = normalizePointsConfig(siteSettings?.points_config);
+  const totalEarnedPoints = myPointTransactions.reduce(
+    (sum, tx) => sum + (Number(tx.points) || 0),
+    0
+  );
+  const myReferralCode =
+    profile?.referral_code ||
+    (user ? generateReferralCode(user.uid, profile?.full_name) : "");
+  const shareOrigin =
+    typeof window !== "undefined" && window.location.origin
+      ? window.location.origin
+      : "https://studyspark.mohamadosiullah.com.np";
+  const referralLink = myReferralCode
+    ? `${shareOrigin}/auth?ref=${encodeURIComponent(myReferralCode)}`
+    : "";
+
+  const handleCopyText = (text: string, label: string) => {
+    if (!text) return;
+    navigator.clipboard?.writeText(text);
+    toast({ title: `${label} copied!`, description: text });
+  };
+
   const getUserName = (userId: string) => {
     const u = allUsers.find((x) => x.user_id === userId || x.id === userId);
     return u?.full_name || u?.email || "Student";
@@ -247,21 +314,36 @@ const UserDashboard = () => {
         avatar_url: finalAvatarUrl,
       });
 
-      if (newPassword.trim()) {
-        if (newPassword !== confirmPassword) {
-          toast({ variant: "destructive", title: "Passwords do not match", description: "Please retype the new password." });
+      if (oldPassword.trim() || newPassword.trim() || confirmPassword.trim()) {
+        if (!hasPasswordProvider) {
+          toast({
+            variant: "destructive",
+            title: "Google Account Connected",
+            description: "Password changes apply to email/password accounts. Your account uses Google Sign-In.",
+          });
+          setSaving(false);
+          return;
+        }
+        if (!oldPassword.trim()) {
+          toast({ variant: "destructive", title: "Old password required", description: "Enter your current password to verify your identity." });
           setSaving(false);
           return;
         }
         if (newPassword.length < 6) {
-          toast({ variant: "destructive", title: "Password too short", description: "Must be at least 6 characters." });
+          toast({ variant: "destructive", title: "Password too short", description: "New password must be at least 6 characters." });
           setSaving(false);
           return;
         }
-        await updateUserPassword(newPassword.trim());
+        if (newPassword !== confirmPassword) {
+          toast({ variant: "destructive", title: "Passwords do not match", description: "Please make sure New Password and Confirm New Password match." });
+          setSaving(false);
+          return;
+        }
+        await updateUserPassword(oldPassword, newPassword.trim());
+        setOldPassword("");
         setNewPassword("");
         setConfirmPassword("");
-        toast({ title: "Security credentials updated!" });
+        toast({ title: "Password updated successfully!" });
       }
 
       toast({ title: "Profile settings saved successfully!" });
@@ -728,6 +810,27 @@ const UserDashboard = () => {
 
               <button
                 onClick={() => {
+                  setActiveTab("rewards");
+                  setMobileSidebarOpen(false);
+                }}
+                className={`flex w-full items-center ${sidebarOpen ? "justify-between px-3" : "md:justify-center md:px-2"} rounded-xl py-2.5 font-semibold transition-all cursor-pointer ${
+                  activeTab === "rewards"
+                    ? "gradient-spark text-spark-foreground shadow-xs"
+                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                }`}
+                title="Rewards, Points & Referrals"
+              >
+                <div className="flex items-center gap-3">
+                  <Trophy className="h-4 w-4 shrink-0" />
+                  <span className={`${!sidebarOpen ? "md:hidden" : "inline"}`}>Rewards & Referrals</span>
+                </div>
+                <span className={`px-1.5 py-0.5 rounded-full bg-background/20 text-[10px] font-bold tabular-nums ${!sidebarOpen ? "md:hidden" : "inline-block"}`}>
+                  {totalEarnedPoints}
+                </span>
+              </button>
+
+              <button
+                onClick={() => {
                   navigate("/important-questions");
                   setMobileSidebarOpen(false);
                 }}
@@ -835,42 +938,68 @@ const UserDashboard = () => {
                   <div className="space-y-6">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border pb-4">
                       <div>
-                        <h1 className="font-heading text-2xl font-bold text-foreground">
-                          Welcome back, {profile?.full_name || user?.email?.split("@")[0] || "Student"}!
-                        </h1>
-                        <p className="text-xs text-muted-foreground">
-                          Track your study library, exam preparations, and account standing.
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h1 className="font-heading text-2xl font-bold text-foreground">
+                            Welcome back, {profile?.full_name || user?.email?.split("@")[0] || "Student"}!
+                          </h1>
+                          {profile?.ssid && (
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-accent/10 border border-accent/20 px-2.5 py-0.5 text-xs font-mono font-bold text-accent tabular-nums">
+                              {profile.ssid}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          Track your study library, reward points, referrals, and account standing.
                         </p>
                       </div>
-                      <Button
-                        onClick={() => navigate("/upload-notes")}
-                        className="gradient-spark text-spark-foreground border-0 text-xs h-9 gap-1.5 rounded-xl shadow-xs"
-                      >
-                        <Upload className="h-3.5 w-3.5" /> Upload Notes
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="outline"
+                          onClick={() => navigate("/leaderboard")}
+                          className="text-xs h-9 gap-1.5 rounded-xl"
+                        >
+                          <Trophy className="h-3.5 w-3.5 text-amber-500" /> Leaderboard
+                        </Button>
+                        <Button
+                          onClick={() => navigate("/upload-notes")}
+                          className="gradient-spark text-spark-foreground border-0 text-xs h-9 gap-1.5 rounded-xl shadow-xs"
+                        >
+                          <Upload className="h-3.5 w-3.5" /> Upload Notes
+                        </Button>
+                      </div>
                     </div>
 
                     {/* Stats Cards */}
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                       <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
+                        <p className="text-xs font-semibold text-muted-foreground">Reward Points</p>
+                        <p className="font-heading text-3xl font-bold text-accent mt-1 tabular-nums">{totalEarnedPoints}</p>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("rewards")}
+                          className="text-[11px] text-accent font-semibold hover:underline mt-2 cursor-pointer"
+                        >
+                          {myReferrals.length} referrals • View ledger →
+                        </button>
+                      </div>
+                      <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
                         <p className="text-xs font-semibold text-muted-foreground">Uploaded Notes</p>
-                        <p className="font-heading text-3xl font-bold text-foreground mt-1">{myNotes.length}</p>
-                        <p className="text-[11px] text-accent mt-2">Shared with students</p>
+                        <p className="font-heading text-3xl font-bold text-foreground mt-1 tabular-nums">{myNotes.length}</p>
+                        <p className="text-[11px] text-muted-foreground mt-2">
+                          {myNotes.filter((n) => n.is_approved).length} approved live
+                        </p>
                       </div>
                       <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
                         <p className="text-xs font-semibold text-muted-foreground">Saved Favorites</p>
-                        <p className="font-heading text-3xl font-bold text-foreground mt-1">{myFavorites.length}</p>
+                        <p className="font-heading text-3xl font-bold text-foreground mt-1 tabular-nums">{myFavorites.length}</p>
                         <p className="text-[11px] text-green-600 mt-2">Personal study library</p>
                       </div>
                       <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
-                        <p className="text-xs font-semibold text-muted-foreground">Active Notices</p>
-                        <p className="font-heading text-3xl font-bold text-foreground mt-1">{notices.filter((n) => n.is_active).length}</p>
-                        <p className="text-[11px] text-accent mt-2">From StudySpark board</p>
-                      </div>
-                      <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
-                        <p className="text-xs font-semibold text-muted-foreground">Account Standing</p>
-                        <p className="font-heading text-2xl font-bold text-green-600 mt-1">Verified</p>
-                        <p className="text-[11px] text-muted-foreground mt-2">Class: {profile?.grade || "Class 11/12"}</p>
+                        <p className="text-xs font-semibold text-muted-foreground">Student SSID</p>
+                        <p className="font-mono text-xl font-bold text-foreground mt-1.5 tabular-nums">
+                          {profile?.ssid || "Assigning..."}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground mt-2 truncate">Class: {profile?.grade || "Class 11/12"}</p>
                       </div>
                     </div>
 
@@ -891,19 +1020,26 @@ const UserDashboard = () => {
                           </div>
                         ) : (
                           <div className="space-y-3">
-                            {myNotes.slice(0, 3).map((n) => (
-                              <div key={n.id} className="p-3 rounded-xl bg-secondary/40 text-xs flex items-center justify-between">
-                                <div>
-                                  <p className="font-bold text-foreground">{n.title}</p>
-                                  <p className="text-muted-foreground">{n.subject} • {n.chapter}</p>
+                            {myNotes.slice(0, 3).map((n) => {
+                              const status = getNoteEffectiveAiStatus(n);
+                              const badgeClass =
+                                status === "Approved"
+                                  ? "bg-green-500/10 text-green-600"
+                                  : status === "Rejected" || status === "Duplicate Detected"
+                                  ? "bg-destructive/10 text-destructive"
+                                  : "bg-amber-500/10 text-amber-600";
+                              return (
+                                <div key={n.id} className="p-3 rounded-xl bg-secondary/40 text-xs flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-foreground truncate">{n.title}</p>
+                                    <p className="text-muted-foreground truncate">{n.subject} • {n.chapter}</p>
+                                  </div>
+                                  <span className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full ${badgeClass}`}>
+                                    {status}
+                                  </span>
                                 </div>
-                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                  n.is_approved ? "bg-green-500/10 text-green-600" : "bg-amber-500/10 text-amber-600"
-                                }`}>
-                                  {n.is_approved ? "Approved" : "Pending"}
-                                </span>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -921,9 +1057,16 @@ const UserDashboard = () => {
                                 </span>
                               )}
                             </div>
-                            <div>
-                              <h3 className="font-heading font-bold text-foreground text-base">{profile?.full_name || "Student"}</h3>
-                              <p className="text-xs text-muted-foreground">{user?.email}</p>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="font-heading font-bold text-foreground text-base truncate">{profile?.full_name || "Student"}</h3>
+                                {profile?.ssid && (
+                                  <span className="rounded-md bg-secondary border border-border px-2 py-0.5 text-[10px] font-mono font-bold text-foreground tabular-nums">
+                                    {profile.ssid}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-muted-foreground truncate">{user?.email}</p>
                               <p className="text-xs text-accent font-semibold mt-0.5">{profile?.grade || "Class 11 Science"}</p>
                             </div>
                           </div>
@@ -933,14 +1076,21 @@ const UserDashboard = () => {
                             </p>
                           )}
                         </div>
-                        <div className="pt-4 mt-4 border-t border-border flex gap-2">
+                        <div className="pt-4 mt-4 border-t border-border flex flex-wrap gap-2">
                           <Button
                             size="sm"
                             variant="outline"
-                            className="w-full text-xs rounded-xl"
+                            className="flex-1 text-xs rounded-xl"
                             onClick={() => setActiveTab("settings")}
                           >
-                            <Sliders className="h-3.5 w-3.5 mr-1.5 text-accent" /> Edit Profile & Settings
+                            <Sliders className="h-3.5 w-3.5 mr-1.5 text-accent" /> Edit Profile & Password
+                          </Button>
+                          <Button
+                            size="sm"
+                            className="flex-1 text-xs rounded-xl gradient-spark text-spark-foreground border-0"
+                            onClick={() => setActiveTab("rewards")}
+                          >
+                            <Gift className="h-3.5 w-3.5 mr-1.5" /> Invite & Earn +{pointsConfig.referral_points} pts
                           </Button>
                         </div>
                       </div>
@@ -975,51 +1125,68 @@ const UserDashboard = () => {
                     </div>
                   ) : (
                     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                      {myNotes.map((note) => (
-                        <div key={note.id} className="rounded-2xl border border-border bg-card p-5 shadow-xs flex flex-col justify-between">
-                          <div>
-                            <div className="flex items-center justify-between mb-2">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="rounded-md bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent">{note.subject}</span>
-                                {note.class_level && (
-                                  <span className="rounded-md bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 text-[10px] font-semibold">{note.class_level}</span>
-                                )}
+                      {myNotes.map((note) => {
+                        const aiStatus = getNoteEffectiveAiStatus(note);
+                        const statusStyles =
+                          aiStatus === "Approved"
+                            ? "bg-green-500/10 text-green-600"
+                            : aiStatus === "Rejected" || aiStatus === "Duplicate Detected"
+                            ? "bg-destructive/10 text-destructive"
+                            : "bg-amber-500/10 text-amber-600";
+
+                        return (
+                          <div key={note.id} className="rounded-2xl border border-border bg-card p-5 shadow-xs flex flex-col justify-between">
+                            <div>
+                              <div className="flex items-center justify-between gap-2 mb-2">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="rounded-md bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent">{note.subject}</span>
+                                  {note.class_level && (
+                                    <span className="rounded-md bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 text-[10px] font-semibold">{note.class_level}</span>
+                                  )}
+                                </div>
+                                <span className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full ${statusStyles}`}>
+                                  {aiStatus}
+                                </span>
                               </div>
-                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                note.is_approved ? "bg-green-500/10 text-green-600" : "bg-amber-500/10 text-amber-600"
-                              }`}>
-                                {note.is_approved ? "✓ Approved" : "⏳ Reviewing"}
-                              </span>
+                              <h4 className="font-heading font-bold text-foreground text-sm line-clamp-2">{note.title}</h4>
+                              <p className="text-xs text-muted-foreground mt-1">{note.chapter}</p>
+                              {note.ai_review_reason && (aiStatus === "Rejected" || aiStatus === "Duplicate Detected") && (
+                                <p className="mt-2 rounded-lg border border-destructive/20 bg-destructive/5 p-2 text-[11px] text-destructive">
+                                  {note.ai_review_reason}
+                                </p>
+                              )}
                             </div>
-                            <h4 className="font-heading font-bold text-foreground text-sm line-clamp-2">{note.title}</h4>
-                            <p className="text-xs text-muted-foreground mt-1">{note.chapter}</p>
+                            {note.file_url && (
+                              <div className="mt-4 pt-3 border-t border-border flex items-center gap-2">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="flex-1 text-xs h-8 rounded-xl cursor-pointer hover:bg-secondary gap-1"
+                                  onClick={() => {
+                                    setViewingNote(note);
+                                    incrementNoteView(note.id);
+                                  }}
+                                >
+                                  <Eye className="h-3.5 w-3.5 text-accent" /> View PDF
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  className="h-8 px-2.5 rounded-xl text-xs cursor-pointer text-primary"
+                                  onClick={() => {
+                                    downloadNoteDocument(note.file_url!, note.file_name || `${note.title}.pdf`);
+                                    recordNoteDownload(note, user?.uid);
+                                    toast({ title: "Downloading file...", description: `${note.title}` });
+                                  }}
+                                  title="Download note document"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            )}
                           </div>
-                          {note.file_url && (
-                            <div className="mt-4 pt-3 border-t border-border flex items-center gap-2">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="flex-1 text-xs h-8 rounded-xl cursor-pointer hover:bg-secondary gap-1"
-                                onClick={() => setViewingNote(note)}
-                              >
-                                <Eye className="h-3.5 w-3.5 text-accent" /> View PDF
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                className="h-8 px-2.5 rounded-xl text-xs cursor-pointer text-primary"
-                                onClick={() => {
-                                  downloadNoteDocument(note.file_url!, note.file_name || `${note.title}.pdf`);
-                                  toast({ title: "Downloading file...", description: `${note.title}` });
-                                }}
-                                title="Download note document"
-                              >
-                                <Download className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1059,7 +1226,10 @@ const UserDashboard = () => {
                                 size="sm"
                                 variant="outline"
                                 className="flex-1 text-xs h-8 rounded-xl cursor-pointer hover:bg-secondary gap-1"
-                                onClick={() => setViewingNote(note)}
+                                onClick={() => {
+                                  setViewingNote(note);
+                                  incrementNoteView(note.id);
+                                }}
                               >
                                 <Eye className="h-3.5 w-3.5 text-accent" /> View PDF
                               </Button>
@@ -1069,6 +1239,7 @@ const UserDashboard = () => {
                                 className="h-8 px-2.5 rounded-xl text-xs cursor-pointer text-primary"
                                 onClick={() => {
                                   downloadNoteDocument(note.file_url!, note.file_name || `${note.title}.pdf`);
+                                  recordNoteDownload(note, user?.uid);
                                   toast({ title: "Downloading file...", description: `${note.title}` });
                                 }}
                                 title="Download note document"
@@ -1081,6 +1252,166 @@ const UserDashboard = () => {
                       ))}
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Section 3B: Rewards, Points & Referrals */}
+              {activeTab === "rewards" && (
+                <div className="space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border pb-3">
+                    <div>
+                      <h2 className="font-heading text-lg font-bold text-foreground flex items-center gap-2">
+                        <Trophy className="h-5 w-5 text-amber-500" /> Student Rewards & Referral Program
+                      </h2>
+                      <p className="text-xs text-muted-foreground">
+                        Earn points automatically for quality notes, downloads by peers, and inviting classmates.
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      onClick={() => navigate("/leaderboard")}
+                      className="gradient-spark text-spark-foreground border-0 text-xs h-9 gap-1.5 rounded-xl"
+                    >
+                      <Award className="h-3.5 w-3.5" /> View Live Leaderboard
+                    </Button>
+                  </div>
+
+                  {/* Points summary cards */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
+                      <p className="text-xs font-semibold text-muted-foreground">Total Points</p>
+                      <p className="font-heading text-3xl font-bold text-accent mt-1 tabular-nums">{totalEarnedPoints}</p>
+                      <p className="text-[11px] text-muted-foreground mt-1">All-time verified</p>
+                    </div>
+                    <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
+                      <p className="text-xs font-semibold text-muted-foreground">Friends Referred</p>
+                      <p className="font-heading text-3xl font-bold text-foreground mt-1 tabular-nums">{myReferrals.length}</p>
+                      <p className="text-[11px] text-green-600 mt-1">+{pointsConfig.referral_points} pts each</p>
+                    </div>
+                    <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
+                      <p className="text-xs font-semibold text-muted-foreground">Note Upload Bonus</p>
+                      <p className="font-heading text-3xl font-bold text-foreground mt-1 tabular-nums">+{pointsConfig.note_upload_points}</p>
+                      <p className="text-[11px] text-muted-foreground mt-1">Per unique approved note</p>
+                    </div>
+                    <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
+                      <p className="text-xs font-semibold text-muted-foreground">Download Reward</p>
+                      <p className="font-heading text-3xl font-bold text-foreground mt-1 tabular-nums">+{pointsConfig.note_download_points}</p>
+                      <p className="text-[11px] text-muted-foreground mt-1">Per unique student download</p>
+                    </div>
+                  </div>
+
+                  {/* Referral Invite Card */}
+                  <div className="rounded-2xl border border-accent/25 bg-card p-6 shadow-xs space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-heading font-bold text-sm text-foreground flex items-center gap-2">
+                          <Share2 className="h-4 w-4 text-accent" /> Your Personal Referral Link & Code
+                        </h3>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          Share your link with classmates. You automatically earn <strong>+{pointsConfig.referral_points} points</strong> when a new student joins through it.
+                        </p>
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-secondary border border-border px-3 py-1 text-xs font-mono font-bold text-foreground tabular-nums">
+                        {profile?.ssid || "SS-PENDING"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="flex items-center gap-2 rounded-xl border border-input bg-secondary/40 px-3 py-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Referral Code</p>
+                          <p className="font-mono text-xs font-bold text-foreground truncate">{myReferralCode || "Generating..."}</p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs shrink-0 gap-1"
+                          onClick={() => handleCopyText(myReferralCode, "Referral code")}
+                        >
+                          <Copy className="h-3.5 w-3.5" /> Copy
+                        </Button>
+                      </div>
+
+                      <div className="flex items-center gap-2 rounded-xl border border-input bg-secondary/40 px-3 py-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Shareable Invite Link</p>
+                          <p className="text-xs text-foreground truncate">{referralLink}</p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-8 text-xs shrink-0 gap-1 gradient-spark text-spark-foreground border-0"
+                          onClick={() => handleCopyText(referralLink, "Referral link")}
+                        >
+                          <Copy className="h-3.5 w-3.5" /> Copy Link
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Points History & Referrals Grid */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="rounded-2xl border border-border bg-card p-5 shadow-xs space-y-3">
+                      <h3 className="font-heading font-bold text-sm text-foreground flex items-center gap-2">
+                        <Sparkles className="h-4 w-4 text-accent" /> Points Activity Ledger ({myPointTransactions.length})
+                      </h3>
+                      {myPointTransactions.length === 0 ? (
+                        <p className="text-xs text-muted-foreground py-8 text-center">
+                          No points logged yet. Upload a note or share your referral link to start earning!
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                          {myPointTransactions.map((tx) => (
+                            <div
+                              key={tx.id}
+                              className="flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-secondary/30 px-3.5 py-2.5 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-semibold text-foreground truncate">{tx.description}</p>
+                                <p className="text-[10px] text-muted-foreground mt-0.5 capitalize">
+                                  {tx.action_type.replace(/_/g, " ")} • {new Date(tx.created_at).toLocaleDateString()}
+                                </p>
+                              </div>
+                              <span className="shrink-0 font-heading font-bold text-green-600 tabular-nums">
+                                +{tx.points} pts
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-2xl border border-border bg-card p-5 shadow-xs space-y-3">
+                      <h3 className="font-heading font-bold text-sm text-foreground flex items-center gap-2">
+                        <Gift className="h-4 w-4 text-accent" /> Referred Classmates ({myReferrals.length})
+                      </h3>
+                      {myReferrals.length === 0 ? (
+                        <p className="text-xs text-muted-foreground py-8 text-center">
+                          No referrals completed yet. Share your link above to invite friends!
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                          {myReferrals.map((refRec) => (
+                            <div
+                              key={refRec.id}
+                              className="flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-secondary/30 px-3.5 py-2.5 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-semibold text-foreground truncate">{refRec.referred_name || "New Student"}</p>
+                                <p className="text-[10px] text-muted-foreground truncate">
+                                  Joined {new Date(refRec.created_at).toLocaleDateString()}
+                                </p>
+                              </div>
+                              <span className="shrink-0 font-heading font-bold text-accent tabular-nums">
+                                +{refRec.points_awarded} pts
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -1250,6 +1581,27 @@ const UserDashboard = () => {
                   </div>
 
                   <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-foreground">Student SSID (Permanent Unique ID)</label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        disabled
+                        value={profile?.ssid || "Assigning..."}
+                        className="h-11 flex-1 rounded-xl border border-input bg-secondary/50 px-3 font-mono text-xs font-bold text-foreground tabular-nums cursor-not-allowed"
+                      />
+                      {profile?.ssid && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="h-11 rounded-xl text-xs gap-1.5"
+                          onClick={() => handleCopyText(profile.ssid!, "Student SSID")}
+                        >
+                          <Copy className="h-3.5 w-3.5" /> Copy SSID
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
                     <label className="mb-1.5 block text-xs font-semibold text-foreground">Bio & Study Goals</label>
                     <textarea
                       value={bio}
@@ -1263,9 +1615,39 @@ const UserDashboard = () => {
 
                 {/* Account Security Settings */}
                 <div className="space-y-4 pt-4 border-t border-border">
-                  <h3 className="font-heading font-bold text-sm text-foreground flex items-center gap-2">
-                    <KeyRound className="h-4 w-4 text-accent" /> Account Security & Password
-                  </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-heading font-bold text-sm text-foreground flex items-center gap-2">
+                      <KeyRound className="h-4 w-4 text-accent" /> Change Password
+                    </h3>
+                    {!hasPasswordProvider && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600">
+                        <AlertCircle className="h-3.5 w-3.5" /> Signed in with Google (no local password)
+                      </span>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-foreground">Old Password</label>
+                    <div className="relative">
+                      <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                      <input
+                        type={showOldPassword ? "text" : "password"}
+                        value={oldPassword}
+                        onChange={(e) => setOldPassword(e.target.value)}
+                        disabled={!hasPasswordProvider}
+                        placeholder="Enter current password to change password"
+                        className="h-11 w-full rounded-xl border border-input bg-background pl-9 pr-10 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowOldPassword((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                        aria-label={showOldPassword ? "Hide old password" : "Show old password"}
+                      >
+                        {showOldPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
@@ -1273,13 +1655,22 @@ const UserDashboard = () => {
                       <div className="relative">
                         <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                         <input
-                          type="password"
+                          type={showNewPassword ? "text" : "password"}
                           value={newPassword}
                           onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder="Leave blank to keep current"
+                          disabled={!hasPasswordProvider}
+                          placeholder="Min 6 characters"
                           minLength={6}
-                          className="h-11 w-full rounded-xl border border-input bg-background pl-9 pr-3 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                          className="h-11 w-full rounded-xl border border-input bg-background pl-9 pr-10 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
                         />
+                        <button
+                          type="button"
+                          onClick={() => setShowNewPassword((v) => !v)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                          aria-label={showNewPassword ? "Hide new password" : "Show new password"}
+                        >
+                          {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
                       </div>
                     </div>
 
@@ -1288,13 +1679,22 @@ const UserDashboard = () => {
                       <div className="relative">
                         <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                         <input
-                          type="password"
+                          type={showConfirmPassword ? "text" : "password"}
                           value={confirmPassword}
                           onChange={(e) => setConfirmPassword(e.target.value)}
+                          disabled={!hasPasswordProvider}
                           placeholder="Retype new password"
                           minLength={6}
-                          className="h-11 w-full rounded-xl border border-input bg-background pl-9 pr-3 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                          className="h-11 w-full rounded-xl border border-input bg-background pl-9 pr-10 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
                         />
+                        <button
+                          type="button"
+                          onClick={() => setShowConfirmPassword((v) => !v)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                          aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                        >
+                          {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1317,6 +1717,7 @@ const UserDashboard = () => {
 
       {/* Integrated In-App Document & PDF Viewer Modal */}
       <DocumentViewerModal
+        note={viewingNote}
         isOpen={!!viewingNote}
         onClose={() => setViewingNote(null)}
         documentUrl={viewingNote?.file_url}

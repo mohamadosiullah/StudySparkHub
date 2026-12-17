@@ -18,7 +18,8 @@ import {
   Moon,
   Sparkles,
   Layers,
-  MessageSquare
+  MessageSquare,
+  Trophy
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/useAuth";
@@ -30,6 +31,7 @@ import { useTheme } from "next-themes";
 
 const navLinks = [
   { name: "Home", path: "/", icon: Home },
+  { name: "Leaderboard", path: "/leaderboard", icon: Trophy },
   { name: "Important Questions", path: "/important-questions", icon: HelpCircle },
   { name: "Reviews", path: "/reviews", icon: Star },
   { name: "Community Chat", path: "/chat", icon: MessageSquare },

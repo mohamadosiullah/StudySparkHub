@@ -20,7 +20,11 @@ import {
   Phone,
   GraduationCap,
   Sparkles,
-  BookOpen
+  BookOpen,
+  Eye,
+  EyeOff,
+  Copy,
+  BadgeCheck
 } from "lucide-react";
 import {
   getUserNotes,
@@ -29,10 +33,14 @@ import {
   getUserWarnings,
   getChatRequestsForUser,
   updateChatRequestStatus,
-  getAllUsers
+  getAllUsers,
+  recordNoteDownload,
+  incrementNoteView
 } from "@/integrations/firebase/db";
 import { storage } from "@/integrations/firebase/config";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
+import { getNoteEffectiveAiStatus } from "@/utils/rewards";
+import { downloadNoteDocument } from "@/utils/fileUtils";
 
 const Profile = () => {
   const { user, profile, updateProfileData, updateUserPassword } = useAuth();
@@ -47,8 +55,17 @@ const Profile = () => {
   const [bio, setBio] = useState("");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showOldPassword, setShowOldPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const hasPasswordProvider = Boolean(
+    user?.providerData?.some((p) => p.providerId === "password")
+  );
 
   useEffect(() => {
     if (!user) {
@@ -155,14 +172,35 @@ const Profile = () => {
         avatar_url: finalAvatarUrl,
       });
 
-      if (newPassword.trim()) {
-        if (newPassword.length < 6) {
-          toast({ variant: "destructive", title: "Password too short", description: "Must be at least 6 characters." });
+      if (oldPassword.trim() || newPassword.trim() || confirmPassword.trim()) {
+        if (!hasPasswordProvider) {
+          toast({
+            variant: "destructive",
+            title: "Google Account Connected",
+            description: "Password changes are managed by Google Sign-In.",
+          });
           setSaving(false);
           return;
         }
-        await updateUserPassword(newPassword.trim());
+        if (!oldPassword.trim()) {
+          toast({ variant: "destructive", title: "Old password required", description: "Please enter your current password first." });
+          setSaving(false);
+          return;
+        }
+        if (newPassword.length < 6) {
+          toast({ variant: "destructive", title: "Password too short", description: "New password must be at least 6 characters." });
+          setSaving(false);
+          return;
+        }
+        if (newPassword !== confirmPassword) {
+          toast({ variant: "destructive", title: "Passwords do not match", description: "New Password and Confirm New Password must match." });
+          setSaving(false);
+          return;
+        }
+        await updateUserPassword(oldPassword, newPassword.trim());
+        setOldPassword("");
         setNewPassword("");
+        setConfirmPassword("");
       }
 
       toast({ title: "Profile updated successfully!" });
@@ -186,13 +224,18 @@ const Profile = () => {
               )}
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="font-heading text-2xl font-bold text-foreground">
                   {profile?.full_name || user?.email?.split("@")[0] || "Student Profile"}
                 </h1>
                 <span className="rounded-md bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent capitalize">
                   {profile?.role || "Student"}
                 </span>
+                {profile?.ssid && (
+                  <span className="rounded-md bg-secondary border border-border px-2 py-0.5 text-xs font-mono font-bold text-foreground tabular-nums">
+                    {profile.ssid}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-muted-foreground">{user?.email}</p>
             </div>
@@ -337,18 +380,105 @@ const Profile = () => {
               />
             </div>
 
-            <div className="border-t border-border pt-4">
-              <label className="mb-1.5 block text-xs font-semibold text-foreground">Change Password</label>
-              <div className="relative">
-                <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Enter new password (leave blank to keep current)"
-                  minLength={6}
-                  className="h-11 w-full rounded-lg border border-input bg-background pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                />
+            <div className="rounded-xl border border-border bg-secondary/40 p-3 flex items-center justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Student SSID (Permanent)</p>
+                <p className="font-mono text-sm font-bold text-foreground tabular-nums mt-0.5">{profile?.ssid || "Assigning..."}</p>
+              </div>
+              {profile?.ssid && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs gap-1"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(profile.ssid!);
+                    toast({ title: "Student SSID Copied" });
+                  }}
+                >
+                  <Copy className="h-3.5 w-3.5" /> Copy
+                </Button>
+              )}
+            </div>
+
+            <div className="border-t border-border pt-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-semibold text-foreground">Change Password</label>
+                {!hasPasswordProvider && (
+                  <span className="text-[11px] text-amber-600 font-medium">Managed by Google Sign-In</span>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-muted-foreground">Old Password</label>
+                <div className="relative">
+                  <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <input
+                    type={showOldPassword ? "text" : "password"}
+                    value={oldPassword}
+                    onChange={(e) => setOldPassword(e.target.value)}
+                    disabled={!hasPasswordProvider}
+                    placeholder="Enter current password"
+                    className="h-10 w-full rounded-lg border border-input bg-background pl-9 pr-10 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOldPassword((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    aria-label={showOldPassword ? "Hide old password" : "Show old password"}
+                  >
+                    {showOldPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted-foreground">New Password</label>
+                  <div className="relative">
+                    <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                    <input
+                      type={showNewPassword ? "text" : "password"}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      disabled={!hasPasswordProvider}
+                      placeholder="Min 6 characters"
+                      minLength={6}
+                      className="h-10 w-full rounded-lg border border-input bg-background pl-9 pr-10 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPassword((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      aria-label={showNewPassword ? "Hide new password" : "Show new password"}
+                    >
+                      {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted-foreground">Confirm New Password</label>
+                  <div className="relative">
+                    <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                    <input
+                      type={showConfirmPassword ? "text" : "password"}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      disabled={!hasPasswordProvider}
+                      placeholder="Retype new password"
+                      minLength={6}
+                      className="h-10 w-full rounded-lg border border-input bg-background pl-9 pr-10 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                    >
+                      {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -376,29 +506,50 @@ const Profile = () => {
               </div>
             ) : (
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {myNotes.map((note) => (
-                  <div key={note.id} className="rounded-2xl border border-border bg-card p-5 shadow-sm flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="rounded-md bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent">{note.subject}</span>
-                        <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-                          note.is_approved ? "bg-green-500/10 text-green-600" : "bg-amber-500/10 text-amber-600"
-                        }`}>
-                          {note.is_approved ? "✓ Approved" : "⏳ Under Review"}
-                        </span>
+                {myNotes.map((note) => {
+                  const status = getNoteEffectiveAiStatus(note);
+                  const badgeStyle =
+                    status === "Approved"
+                      ? "bg-green-500/10 text-green-600"
+                      : status === "Rejected" || status === "Duplicate Detected"
+                      ? "bg-destructive/10 text-destructive"
+                      : "bg-amber-500/10 text-amber-600";
+                  return (
+                    <div key={note.id} className="rounded-2xl border border-border bg-card p-5 shadow-sm flex flex-col justify-between">
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="rounded-md bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent">{note.subject}</span>
+                          <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${badgeStyle}`}>
+                            {status}
+                          </span>
+                        </div>
+                        <h4 className="font-heading font-bold text-foreground text-sm line-clamp-2">{note.title}</h4>
+                        <p className="text-xs text-muted-foreground mt-1">{note.chapter}</p>
+                        {note.ai_review_reason && (status === "Rejected" || status === "Duplicate Detected") && (
+                          <p className="mt-2 text-[11px] text-destructive bg-destructive/5 border border-destructive/15 rounded-lg p-2">
+                            {note.ai_review_reason}
+                          </p>
+                        )}
                       </div>
-                      <h4 className="font-heading font-bold text-foreground text-sm line-clamp-2">{note.title}</h4>
-                      <p className="text-xs text-muted-foreground mt-1">{note.chapter}</p>
+                      {note.file_url && (
+                        <div className="mt-4 pt-3 border-t border-border flex gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="flex-1 text-xs h-8"
+                            onClick={() => {
+                              incrementNoteView(note.id);
+                              downloadNoteDocument(note.file_url!, note.file_name || `${note.title}.pdf`);
+                              recordNoteDownload(note, user?.uid);
+                            }}
+                          >
+                            <Download className="h-3.5 w-3.5 mr-1" /> Download PDF
+                          </Button>
+                        </div>
+                      )}
                     </div>
-                    {note.file_url && (
-                      <div className="mt-4 pt-3 border-t border-border flex gap-2">
-                        <Button size="sm" variant="outline" className="flex-1 text-xs h-8" onClick={() => window.open(note.file_url, "_blank")}>
-                          View PDF
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

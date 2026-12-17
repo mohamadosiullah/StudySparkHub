@@ -20,9 +20,12 @@ const Footer = () => {
     return null;
   }
 
+  const websiteName = info?.website_name || "StudySpark";
+  const copyrightYear = info?.copyright_year || String(new Date().getFullYear());
+  const copyrightText = info?.copyright_text || "All rights reserved.";
   const name = info?.founder_name || "Mohamad Osiullah";
   const photo = info?.founder_photo_url || founderPhoto;
-  const institution = info?.founder_institution || "Class 11 — NSS (NIST), Lainchaur";
+  const institution = info?.founder_institution || "Class 12 — NSS (NIST), Lainchaur";
   const address = info?.founder_address || "Kathmandu, Nepal";
   const email = info?.founder_email || "mdasiullah195@gmail.com";
 
@@ -32,8 +35,8 @@ const Footer = () => {
         <div className="grid gap-10 md:grid-cols-2 lg:grid-cols-4">
           <div>
             <Link to="/" className="mb-4 flex items-center gap-2">
-              <img src={logo} alt="StudySpark" className="h-9 w-9 rounded-lg object-contain" />
-              <span className="font-heading text-xl font-bold">StudySpark</span>
+              <img src={logo} alt={websiteName} className="h-9 w-9 rounded-lg object-contain" />
+              <span className="font-heading text-xl font-bold">{websiteName}</span>
             </Link>
             <p className="text-sm leading-relaxed opacity-70">
               Empowering all students with high-quality notes, important questions, and curated study resources.
@@ -44,6 +47,7 @@ const Footer = () => {
             <ul className="space-y-2.5">
               {[
                 { name: "Home", path: "/" },
+                { name: "Leaderboard", path: "/leaderboard" },
                 { name: "Important Questions", path: "/important-questions" },
                 { name: "Upload Notes", path: "/upload-notes" },
                 { name: "Reviews", path: "/reviews" },
@@ -100,7 +104,7 @@ const Footer = () => {
           </div>
         </div>
         <div className="mt-12 border-t border-primary-foreground/10 pt-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs opacity-70">
-          <p>© {new Date().getFullYear()} StudySpark. All rights reserved.</p>
+          <p>© {copyrightYear} {websiteName}. {copyrightText}</p>
           <div className="flex items-center gap-4">
             <Link to="/terms" className="hover:opacity-100 transition-opacity">
               Terms & Conditions

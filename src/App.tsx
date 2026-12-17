@@ -24,6 +24,7 @@ import UserDashboard from "./pages/UserDashboard";
 import Chat from "./pages/Chat";
 import TermsAndConditions from "./pages/TermsAndConditions";
 import PrivacyPolicy from "./pages/PrivacyPolicy";
+import Leaderboard from "./pages/Leaderboard";
 import NotFound from "./pages/NotFound";
 
 const queryClient = new QueryClient();
@@ -48,6 +49,7 @@ const AnimatedRoutes = () => {
           <Route path="/admin" element={<AdminDashboard />} />
           <Route path="/dashboard" element={<UserDashboard />} />
           <Route path="/reviews" element={<Reviews />} />
+          <Route path="/leaderboard" element={<Leaderboard />} />
           <Route path="/upload-notes" element={<UploadNotes />} />
           <Route path="/profile" element={<UserDashboard />} />
           <Route path="/chat" element={<Chat />} />

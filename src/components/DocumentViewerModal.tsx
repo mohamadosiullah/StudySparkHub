@@ -1,8 +1,10 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect } from "react";
 import { X, Download, ExternalLink, Maximize2, Minimize2, ZoomIn, ZoomOut, RotateCw, FileText, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { dataUriToBlob, downloadNoteDocument } from "@/utils/fileUtils";
 import { getLocalDocument } from "@/utils/fileStorage";
+import { recordNoteDownload } from "@/integrations/firebase/db";
+import { useAuth } from "@/hooks/useAuth";
 import type { NoteItem } from "@/integrations/firebase/types";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -33,6 +35,7 @@ export const DocumentViewerModal = ({
   description,
   fileName
 }: DocumentViewerModalProps) => {
+  const { user } = useAuth();
   const [zoom, setZoom] = useState(100);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [rotation, setRotation] = useState(0);
@@ -144,6 +147,9 @@ export const DocumentViewerModal = ({
   const handleDownload = () => {
     if (rawUrl) {
       downloadNoteDocument(rawUrl, activeFileName, activeTitle);
+      if (note) {
+        recordNoteDownload(note, user?.uid);
+      }
     }
   };
 

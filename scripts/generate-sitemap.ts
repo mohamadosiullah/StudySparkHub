@@ -1,7 +1,7 @@
 import { writeFileSync } from "fs";
 import { resolve } from "path";
 
-const BASE_URL = "https://studysparknote.lovable.app";
+const BASE_URL = "https://studyspark.mohamadosiullah.com.np";
 
 interface SitemapEntry {
   path: string;
@@ -12,6 +12,7 @@ interface SitemapEntry {
 
 const entries: SitemapEntry[] = [
   { path: "/", changefreq: "weekly", priority: "1.0" },
+  { path: "/leaderboard", changefreq: "daily", priority: "0.9" },
   { path: "/important-questions", changefreq: "weekly", priority: "0.8" },
   { path: "/contact", changefreq: "monthly", priority: "0.5" },
   { path: "/reviews", changefreq: "weekly", priority: "0.6" },

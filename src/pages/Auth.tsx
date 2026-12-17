@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Helmet } from "react-helmet-async";
-import { useNavigate } from "react-router-dom";
-import { useAuth } from "@/hooks/useAuth";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { useAuth, PENDING_REFERRAL_KEY } from "@/hooks/useAuth";
 import { addAdminNotification } from "@/integrations/firebase/db";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
@@ -67,12 +67,34 @@ const Auth = () => {
   const [grade, setGrade] = useState("Class 11 - Science");
   const [favoriteSubject, setFavoriteSubject] = useState("Physics");
   const [customSubject, setCustomSubject] = useState("");
+  const [referralCode, setReferralCode] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { toast } = useToast();
   const { signInWithEmail, signUpWithEmail, signInWithGoogle, sendPasswordReset } = useAuth();
+
+  useEffect(() => {
+    const refParam = searchParams.get("ref")?.trim();
+    if (refParam) {
+      setReferralCode(refParam.toUpperCase());
+      setMode("signup");
+      try {
+        window.localStorage.setItem(PENDING_REFERRAL_KEY, refParam.toUpperCase());
+      } catch {
+        // ignore storage restrictions
+      }
+    } else {
+      try {
+        const savedRef = window.localStorage.getItem(PENDING_REFERRAL_KEY);
+        if (savedRef) setReferralCode(savedRef);
+      } catch {
+        // ignore
+      }
+    }
+  }, [searchParams]);
 
   // Forgot password
   const [forgotEmail, setForgotEmail] = useState("");
@@ -128,11 +150,12 @@ const Auth = () => {
           phone: phone.trim(),
           grade: grade,
           favorite_subject: chosenSubject,
+          referralCode: referralCode.trim() || undefined,
         });
 
         toast({
-          title: "Account Created Successfully! 🎉",
-          description: `Welcome ${fullName}! Your StudySpark student profile has been created.`,
+          title: "Account Created & Logged In!",
+          description: `Welcome ${fullName}! Your student profile and SSID are ready.`,
         });
 
         await addAdminNotification({
@@ -227,9 +250,9 @@ const Auth = () => {
 
   const handleGoogleSignIn = async () => {
     try {
-      await signInWithGoogle();
+      await signInWithGoogle(referralCode.trim() || undefined);
       toast({ title: "Google Sign-In Successful!" });
-      navigate("/");
+      navigate("/dashboard");
     } catch (error: any) {
       console.error("Google sign-in error:", error);
       toast({ variant: "destructive", title: "Google Sign-In Failed", description: error.message || "Could not complete sign in." });
@@ -417,6 +440,19 @@ const Auth = () => {
                       />
                     </motion.div>
                   )}
+
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-foreground">
+                      Referral Code <span className="text-muted-foreground font-normal">(Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={referralCode}
+                      onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+                      placeholder="e.g. SPARK-XXXX"
+                      className="h-10 w-full rounded-xl border border-input bg-background px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                  </div>
                 </motion.div>
               )}
 

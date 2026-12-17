@@ -1,13 +1,11 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Helper function to check if request is authenticated
+
     function isAuthenticated() {
       return request.auth != null;
     }
-    
-    // Helper function to check if user is admin
+
     function isAdmin() {
       return isAuthenticated() && (
         request.auth.token.email == 'mdasiullah195@gmail.com' ||
@@ -17,91 +15,163 @@ service cloud.firestore {
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
       );
     }
-    
-    // Users collection
+
+    // Users collection: protect role, is_blocked, immutable SSID & referral_code
     match /users/{userId} {
       allow read: if true;
-      allow create: if isAuthenticated();
-      allow update: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      allow create: if isAuthenticated() && (request.auth.uid == userId || isAdmin()) &&
+        (!('role' in request.resource.data) || request.resource.data.role == 'student' || isAdmin());
+      allow update: if isAdmin() || (
+        isAuthenticated() &&
+        request.auth.uid == userId &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'is_blocked', 'referred_by', 'total_points', 'referrals_count']) &&
+        (!('ssid' in resource.data) || request.resource.data.ssid == resource.data.ssid) &&
+        (!('referral_code' in resource.data) || request.resource.data.referral_code == resource.data.referral_code)
+      );
       allow delete: if isAdmin();
     }
-    
-    // Notes collection
+
+    // Notes collection: prevent students from tampering with approval flags after creation
     match /notes/{noteId} {
       allow read: if resource.data.is_approved == true || isAdmin() || (isAuthenticated() && resource.data.user_id == request.auth.uid);
-      allow create: if isAuthenticated();
-      allow update: if isAdmin() || (isAuthenticated() && resource.data.user_id == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        request.resource.data.user_id == request.auth.uid &&
+        (!('ai_status' in request.resource.data) || request.resource.data.ai_status in ['Pending Analysis', 'Under AI Review', 'Approved']) &&
+        (!('is_approved' in request.resource.data) || request.resource.data.is_approved == false || (request.resource.data.is_approved == true && request.resource.data.ai_status == 'Approved'));
+      allow update: if isAdmin() ||
+        (isAuthenticated() && resource.data.user_id == request.auth.uid &&
+         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['is_approved', 'ai_status', 'downloads_count'])) ||
+        (isAuthenticated() && resource.data.is_approved == true &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['views_count', 'downloads_count']));
       allow delete: if isAdmin() || (isAuthenticated() && resource.data.user_id == request.auth.uid);
     }
-    
+
+    // Immutable student reward points ledger keyed deterministically
+    match /point_transactions/{txId} {
+      allow read: if true;
+      allow create: if isAuthenticated() &&
+        !exists(/databases/$(database)/documents/point_transactions/$(txId)) &&
+        request.resource.data.keys().hasAll(['user_id', 'action_type', 'points', 'description', 'created_at']) &&
+        request.resource.data.points is number &&
+        request.resource.data.points > 0 &&
+        request.resource.data.points <= 500 &&
+        (
+          isAdmin() ||
+          (txId == 'reg_' + request.auth.uid && request.resource.data.user_id == request.auth.uid && request.resource.data.action_type == 'registration') ||
+          (txId == 'ref_' + request.auth.uid && request.resource.data.action_type == 'referral' && request.resource.data.related_user_id == request.auth.uid && request.resource.data.user_id != request.auth.uid) ||
+          (request.resource.data.action_type == 'note_upload' && txId == 'note_' + request.resource.data.reference_id && request.resource.data.user_id == request.auth.uid &&
+           exists(/databases/$(database)/documents/notes/$(request.resource.data.reference_id)) &&
+           get(/databases/$(database)/documents/notes/$(request.resource.data.reference_id)).data.is_approved == true &&
+           get(/databases/$(database)/documents/notes/$(request.resource.data.reference_id)).data.user_id == request.auth.uid) ||
+          (request.resource.data.action_type == 'note_download' && txId == 'dl_' + request.resource.data.reference_id + '_' + request.auth.uid && request.resource.data.related_user_id == request.auth.uid && request.resource.data.user_id != request.auth.uid)
+        );
+      allow update, delete: if isAdmin();
+    }
+
+    // One-time completed referral tracking
+    match /referrals/{referredUid} {
+      allow read: if true;
+      allow create: if isAuthenticated() &&
+        !exists(/databases/$(database)/documents/referrals/$(referredUid)) &&
+        (isAdmin() || (
+          referredUid == request.auth.uid &&
+          request.resource.data.referred_id == request.auth.uid &&
+          request.resource.data.referrer_id != request.auth.uid
+        ));
+      allow update, delete: if isAdmin();
+    }
+
+    // Unique per-user download tracking to block repeated download farming
+    match /note_downloads/{dlId} {
+      allow read: if true;
+      allow create: if isAuthenticated() &&
+        !exists(/databases/$(database)/documents/note_downloads/$(dlId)) &&
+        dlId == request.resource.data.note_id + '_' + request.auth.uid &&
+        request.resource.data.downloader_id == request.auth.uid &&
+        request.resource.data.uploader_id != request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    // Year of the Best Student Award archive
+    match /annual_awards/{yearId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
     // Important questions collection
     match /important_questions/{questionId} {
       allow read: if resource.data.is_approved == true || isAdmin() || (isAuthenticated() && resource.data.user_id == request.auth.uid);
-      allow create: if isAuthenticated();
+      allow create: if isAuthenticated() && request.resource.data.user_id == request.auth.uid;
       allow update: if isAdmin() || (isAuthenticated() && resource.data.user_id == request.auth.uid);
       allow delete: if isAdmin() || (isAuthenticated() && resource.data.user_id == request.auth.uid);
     }
-    
+
     // Reviews collection
     match /reviews/{reviewId} {
       allow read: if true;
-      allow create: if isAuthenticated();
+      allow create: if isAuthenticated() && request.resource.data.user_id == request.auth.uid;
       allow update, delete: if isAdmin() || (isAuthenticated() && resource.data.user_id == request.auth.uid);
     }
-    
+
     // Contact messages
     match /contact_messages/{messageId} {
       allow create: if true;
       allow read, update, delete: if isAdmin();
     }
-    
+
     // Notices
     match /notices/{noticeId} {
       allow read: if true;
       allow create, update, delete: if isAdmin();
     }
-    
+
     // Favorites
     match /favorites/{favId} {
-      allow read, write: if isAuthenticated();
+      allow read: if isAuthenticated() && (resource == null || resource.data.user_id == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && request.resource.data.user_id == request.auth.uid;
+      allow delete: if isAuthenticated() && (resource.data.user_id == request.auth.uid || isAdmin());
+      allow update: if isAdmin();
     }
-    
+
     // User warnings
     match /user_warnings/{warningId} {
       allow read: if isAuthenticated() && (resource.data.user_id == request.auth.uid || isAdmin());
       allow create, update, delete: if isAdmin();
     }
-    
+
     // Admin notifications
     match /admin_notifications/{notifId} {
       allow read, update, delete: if isAdmin();
       allow create: if true;
     }
-    
+
     // Chat messages
     match /chat_messages/{msgId} {
-      allow read, create: if isAuthenticated();
+      allow read: if isAuthenticated() && (resource.data.sender_id == request.auth.uid || resource.data.receiver_id == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && request.resource.data.sender_id == request.auth.uid;
       allow update, delete: if isAdmin();
     }
-    
+
     // Chat requests
     match /chat_requests/{reqId} {
-      allow read, create, update: if isAuthenticated();
-      allow delete: if isAuthenticated() || isAdmin();
+      allow read: if isAuthenticated() && (resource.data.sender_id == request.auth.uid || resource.data.receiver_id == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && request.resource.data.sender_id == request.auth.uid;
+      allow update: if isAuthenticated() && (resource.data.receiver_id == request.auth.uid || resource.data.sender_id == request.auth.uid || isAdmin());
+      allow delete: if isAdmin() || (isAuthenticated() && (resource.data.sender_id == request.auth.uid || resource.data.receiver_id == request.auth.uid));
     }
-    
+
     // Public questions & answers
     match /public_questions/{qId} {
       allow read: if true;
-      allow create: if isAuthenticated();
+      allow create: if isAuthenticated() && request.resource.data.user_id == request.auth.uid;
       allow update, delete: if isAdmin() || (isAuthenticated() && resource.data.user_id == request.auth.uid);
     }
     match /public_answers/{aId} {
       allow read: if true;
-      allow create: if isAuthenticated();
+      allow create: if isAuthenticated() && request.resource.data.user_id == request.auth.uid;
       allow update, delete: if isAdmin() || (isAuthenticated() && resource.data.user_id == request.auth.uid);
     }
-    
+
     // Site settings
     match /site_settings/{settingId} {
       allow read: if true;

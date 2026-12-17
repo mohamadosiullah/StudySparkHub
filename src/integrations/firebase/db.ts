@@ -9,29 +9,35 @@ import {
   deleteDoc,
   query,
   where,
-  orderBy,
   limit,
-  onSnapshot,
-  Timestamp,
-  serverTimestamp
+  increment
 } from "firebase/firestore";
 import { db, ADMIN_EMAILS } from "./config";
-import type {
-  UserProfile,
-  NoteItem,
-  ImportantQuestionItem,
-  ReviewItem,
-  ContactMessageItem,
-  NoticeItem,
-  FavoriteItem,
-  UserWarningItem,
-  AdminNotificationItem,
-  ChatMessageItem,
-  ChatRequestItem,
-  SiteSettingsItem,
-  PublicQuestionItem,
-  PublicAnswerItem
+import {
+  DEFAULT_POINTS_CONFIG,
+  type UserProfile,
+  type NoteItem,
+  type ImportantQuestionItem,
+  type ReviewItem,
+  type ContactMessageItem,
+  type NoticeItem,
+  type UserWarningItem,
+  type AdminNotificationItem,
+  type ChatMessageItem,
+  type ChatRequestItem,
+  type SiteSettingsItem,
+  type PublicQuestionItem,
+  type PublicAnswerItem,
+  type PointTransactionItem,
+  type ReferralRecordItem,
+  type AnnualAwardItem,
+  type NoteAiStatus,
 } from "./types";
+import {
+  generateNextSsidFromList,
+  generateReferralCode,
+  normalizePointsConfig,
+} from "@/utils/rewards";
 
 // Helper to convert Firestore timestamp or string to ISO string
 export const formatDate = (ts: any): string => {
@@ -59,13 +65,29 @@ export async function getUserProfile(userId: string): Promise<UserProfile | null
   }
 }
 
+export async function generateNextUniqueSsid(): Promise<string> {
+  try {
+    const snap = await getDocs(collection(db, "users"));
+    const ssids: Array<string | undefined> = [];
+    snap.forEach((d) => {
+      const data = d.data() as UserProfile;
+      if (data.ssid) ssids.push(data.ssid);
+    });
+    return generateNextSsidFromList(ssids);
+  } catch (err) {
+    console.warn("Could not scan existing SSIDs, using timestamp fallback:", err);
+    const num = Math.floor(100000 + (Date.now() % 899999));
+    return `SS-${num}`;
+  }
+}
+
 export async function createOrUpdateUserProfile(
   userId: string,
   data: Partial<UserProfile>
 ): Promise<UserProfile> {
   const isAdmin = data.email ? ADMIN_EMAILS.includes(data.email.toLowerCase()) : false;
   const role = isAdmin ? "admin" : (data.role || "student");
-  
+
   const existing = await getUserProfile(userId);
   let matchedByEmail: UserProfile | null = null;
   if (!existing && data.email) {
@@ -84,21 +106,58 @@ export async function createOrUpdateUserProfile(
   const source = existing || matchedByEmail;
   const now = new Date().toISOString();
 
+  // Preserve immutable SSID or assign next unique sequential SS-XXXXXX
+  let resolvedSsid = source?.ssid || data.ssid;
+  if (!resolvedSsid) {
+    resolvedSsid = await generateNextUniqueSsid();
+  }
+
+  const resolvedName =
+    data.full_name || source?.full_name || data.email?.split("@")[0] || "Student";
+  const resolvedReferralCode =
+    source?.referral_code || data.referral_code || generateReferralCode(userId, resolvedName);
+
   const profileData: UserProfile = {
     user_id: userId,
-    ...(data.ssid || source?.ssid ? { ssid: data.ssid || source?.ssid } : {}),
+    ssid: resolvedSsid,
+    referral_code: resolvedReferralCode,
+    ...(source?.referred_by !== undefined
+      ? { referred_by: source.referred_by }
+      : data.referred_by !== undefined
+      ? { referred_by: data.referred_by }
+      : {}),
     email: data.email || source?.email || "",
-    full_name: data.full_name || source?.full_name || data.email?.split("@")[0] || "Student",
+    full_name: resolvedName,
     role: (isAdmin ? "admin" : (source?.role || role)) as "admin" | "student",
     avatar_url: data.avatar_url ?? source?.avatar_url ?? null,
     is_blocked: source?.is_blocked ?? false,
-    phone: data.phone || source?.phone || "",
-    grade: data.grade || source?.grade || "",
-    favorite_subject: data.favorite_subject || source?.favorite_subject || "",
-    bio: data.bio || source?.bio || "",
+    phone: data.phone ?? source?.phone ?? "",
+    grade: data.grade ?? source?.grade ?? "",
+    favorite_subject: data.favorite_subject ?? source?.favorite_subject ?? "",
+    bio: data.bio ?? source?.bio ?? "",
     created_at: source?.created_at || now,
     updated_at: now
   };
+
+  if (existing) {
+    // Only update mutable profile fields (never overwrite immutable ssid / referral_code / role / referred_by from client edits)
+    const mutableUpdates: Record<string, unknown> = {
+      email: profileData.email,
+      full_name: profileData.full_name,
+      avatar_url: profileData.avatar_url,
+      phone: profileData.phone,
+      grade: profileData.grade,
+      favorite_subject: profileData.favorite_subject,
+      bio: profileData.bio,
+      updated_at: now,
+    };
+    if (!existing.ssid && resolvedSsid) mutableUpdates.ssid = resolvedSsid;
+    if (!existing.referral_code && resolvedReferralCode) {
+      mutableUpdates.referral_code = resolvedReferralCode;
+    }
+    await updateDoc(doc(db, "users", userId), mutableUpdates);
+    return { ...existing, ...mutableUpdates, id: userId } as UserProfile;
+  }
 
   await setDoc(doc(db, "users", userId), profileData, { merge: true });
   return { id: userId, ...profileData };
@@ -271,8 +330,50 @@ export async function addNote(noteData: Omit<NoteItem, "id">): Promise<string> {
   return docRef.id;
 }
 
-export async function approveNote(noteId: string, isApproved = true): Promise<void> {
-  await updateDoc(doc(db, "notes", noteId), { is_approved: isApproved });
+export async function getNotesForDuplicateCheck(currentUserId?: string): Promise<NoteItem[]> {
+  const byId = new Map<string, NoteItem>();
+  try {
+    const approved = await getApprovedNotes();
+    for (const n of approved) byId.set(n.id, n);
+  } catch (err) {
+    console.warn("Could not read approved notes for duplicate check:", err);
+  }
+  if (currentUserId) {
+    try {
+      const own = await getUserNotes(currentUserId);
+      for (const n of own) byId.set(n.id, n);
+    } catch (err) {
+      console.warn("Could not read own notes for duplicate check:", err);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+export async function approveNote(
+  noteId: string,
+  isApproved = true,
+  aiStatus?: NoteAiStatus,
+  reviewReason?: string
+): Promise<void> {
+  const resolvedStatus: NoteAiStatus = aiStatus || (isApproved ? "Approved" : "Rejected");
+  await updateDoc(doc(db, "notes", noteId), {
+    is_approved: isApproved,
+    ai_status: resolvedStatus,
+    ...(reviewReason ? { ai_review_reason: reviewReason } : {}),
+    updated_at: new Date().toISOString(),
+  });
+
+  if (isApproved) {
+    try {
+      const snap = await getDoc(doc(db, "notes", noteId));
+      if (snap.exists()) {
+        const note = { id: snap.id, ...snap.data() } as NoteItem;
+        await awardNoteApprovedPoints(note);
+      }
+    } catch (err) {
+      console.warn("Approved note points award skipped:", err);
+    }
+  }
 }
 
 export async function updateNote(noteId: string, updates: Partial<NoteItem>): Promise<void> {
@@ -556,18 +657,28 @@ export async function markNotificationRead(id: string): Promise<void> {
 
 export async function getChatMessagesBetween(userA: string, userB: string): Promise<ChatMessageItem[]> {
   try {
-    const snap = await getDocs(collection(db, "chat_messages"));
-    const list: ChatMessageItem[] = [];
-    snap.forEach((d) => {
+    const [sentSnap, receivedSnap] = await Promise.all([
+      getDocs(query(collection(db, "chat_messages"), where("sender_id", "==", userA))),
+      getDocs(query(collection(db, "chat_messages"), where("receiver_id", "==", userA))),
+    ]);
+
+    const byId = new Map<string, ChatMessageItem>();
+    const addIfMatch = (d: any) => {
       const data = d.data() as ChatMessageItem;
       if (
         (data.sender_id === userA && data.receiver_id === userB) ||
         (data.sender_id === userB && data.receiver_id === userA)
       ) {
-        list.push({ id: d.id, ...data });
+        byId.set(d.id, { id: d.id, ...data });
       }
-    });
-    return list.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+    };
+
+    sentSnap.forEach(addIfMatch);
+    receivedSnap.forEach(addIfMatch);
+
+    return Array.from(byId.values()).sort(
+      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    );
   } catch (err) {
     console.error("Error getting chat messages:", err);
     return [];
@@ -584,15 +695,18 @@ export async function sendChatMessage(data: Omit<ChatMessageItem, "id">): Promis
 
 export async function getChatRequestsForUser(userId: string): Promise<ChatRequestItem[]> {
   try {
-    const snap = await getDocs(collection(db, "chat_requests"));
-    const list: ChatRequestItem[] = [];
-    snap.forEach((d) => {
-      const data = d.data() as ChatRequestItem;
-      if (data.sender_id === userId || data.receiver_id === userId) {
-        list.push({ id: d.id, ...data });
-      }
-    });
-    return list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    const [sentSnap, receivedSnap] = await Promise.all([
+      getDocs(query(collection(db, "chat_requests"), where("sender_id", "==", userId))),
+      getDocs(query(collection(db, "chat_requests"), where("receiver_id", "==", userId))),
+    ]);
+
+    const byId = new Map<string, ChatRequestItem>();
+    sentSnap.forEach((d) => byId.set(d.id, { id: d.id, ...(d.data() as ChatRequestItem) }));
+    receivedSnap.forEach((d) => byId.set(d.id, { id: d.id, ...(d.data() as ChatRequestItem) }));
+
+    return Array.from(byId.values()).sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
   } catch (err) {
     console.error("Error getting chat requests:", err);
     return [];
@@ -671,33 +785,371 @@ export async function addPublicAnswer(data: Omit<PublicAnswerItem, "id">): Promi
 const SETTINGS_DOC_ID = "global_settings";
 
 export async function getSiteSettings(): Promise<SiteSettingsItem> {
-  try {
-    const docSnap = await getDoc(doc(db, "site_settings", SETTINGS_DOC_ID));
-    if (docSnap.exists()) {
-      return { id: docSnap.id, ...docSnap.data() } as SiteSettingsItem;
-    }
-  } catch (err) {
-    console.warn("Using default site settings fallback:", err);
-  }
-
-  // Default fallback site settings
-  return {
+  const currentYear = String(new Date().getFullYear());
+  const defaults: SiteSettingsItem = {
     id: SETTINGS_DOC_ID,
+    website_name: "StudySpark",
+    copyright_year: currentYear,
+    copyright_text: "All rights reserved.",
+    points_config: DEFAULT_POINTS_CONFIG,
     founder_name: "Mohamad Osiullah",
     founder_photo_url: null,
     founder_institution: "Class 12 — NSS (NIST), Lainchaur",
     founder_class: "Class 12",
     founder_address: "Kathmandu, Nepal",
     founder_email: "mdasiullah195@gmail.com",
-    updated_at: new Date().toISOString()
+    updated_at: new Date().toISOString(),
   };
+
+  try {
+    const docSnap = await getDoc(doc(db, "site_settings", SETTINGS_DOC_ID));
+    if (docSnap.exists()) {
+      const data = docSnap.data() as Partial<SiteSettingsItem>;
+      return {
+        ...defaults,
+        ...data,
+        id: docSnap.id,
+        website_name: data.website_name || defaults.website_name,
+        copyright_year: data.copyright_year || defaults.copyright_year,
+        copyright_text: data.copyright_text || defaults.copyright_text,
+        points_config: normalizePointsConfig(data.points_config),
+      };
+    }
+  } catch (err) {
+    console.warn("Using default site settings fallback:", err);
+  }
+
+  return defaults;
 }
 
 export async function updateSiteSettings(settings: Partial<SiteSettingsItem>): Promise<void> {
-  await setDoc(doc(db, "site_settings", SETTINGS_DOC_ID), {
+  const payload: Partial<SiteSettingsItem> = {
     ...settings,
-    updated_at: new Date().toISOString()
+    ...(settings.points_config
+      ? { points_config: normalizePointsConfig(settings.points_config) }
+      : {}),
+    updated_at: new Date().toISOString(),
+  };
+  await setDoc(doc(db, "site_settings", SETTINGS_DOC_ID), payload, { merge: true });
+}
+
+/* =========================================================================
+   REWARDS, POINTS LEDGER, REFERRALS, DOWNLOADS & ANNUAL AWARDS
+   ========================================================================= */
+
+export async function getAllPointTransactions(): Promise<PointTransactionItem[]> {
+  try {
+    const snap = await getDocs(collection(db, "point_transactions"));
+    const list: PointTransactionItem[] = [];
+    snap.forEach((d) => {
+      list.push({ id: d.id, ...d.data() } as PointTransactionItem);
+    });
+    return list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  } catch (err) {
+    console.error("Error getting point transactions:", err);
+    return [];
+  }
+}
+
+export async function getUserPointTransactions(userId: string): Promise<PointTransactionItem[]> {
+  try {
+    const q = query(collection(db, "point_transactions"), where("user_id", "==", userId));
+    const snap = await getDocs(q);
+    const list: PointTransactionItem[] = [];
+    snap.forEach((d) => {
+      list.push({ id: d.id, ...d.data() } as PointTransactionItem);
+    });
+    return list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  } catch (err) {
+    console.error("Error getting user point transactions:", err);
+    return [];
+  }
+}
+
+export async function getAllReferrals(): Promise<ReferralRecordItem[]> {
+  try {
+    const snap = await getDocs(collection(db, "referrals"));
+    const list: ReferralRecordItem[] = [];
+    snap.forEach((d) => {
+      list.push({ id: d.id, ...d.data() } as ReferralRecordItem);
+    });
+    return list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  } catch (err) {
+    console.error("Error getting referrals:", err);
+    return [];
+  }
+}
+
+export async function getUserReferrals(userId: string): Promise<ReferralRecordItem[]> {
+  try {
+    const q = query(collection(db, "referrals"), where("referrer_id", "==", userId));
+    const snap = await getDocs(q);
+    const list: ReferralRecordItem[] = [];
+    snap.forEach((d) => {
+      list.push({ id: d.id, ...d.data() } as ReferralRecordItem);
+    });
+    return list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  } catch (err) {
+    console.error("Error getting user referrals:", err);
+    return [];
+  }
+}
+
+export async function awardRegistrationPoints(userId: string): Promise<boolean> {
+  if (!userId) return false;
+  try {
+    const txId = `reg_${userId}`;
+    const txRef = doc(db, "point_transactions", txId);
+    const existing = await getDoc(txRef);
+    if (existing.exists()) return false;
+
+    const settings = await getSiteSettings();
+    const pts = normalizePointsConfig(settings.points_config).registration_points;
+    if (pts <= 0) return false;
+
+    await setDoc(txRef, {
+      user_id: userId,
+      action_type: "registration",
+      points: pts,
+      description: "Welcome bonus for registering on StudySpark",
+      reference_id: userId,
+      created_at: new Date().toISOString(),
+    });
+    return true;
+  } catch (err) {
+    console.warn("Registration point award skipped:", err);
+    return false;
+  }
+}
+
+export async function findReferrerByCodeOrUid(codeOrUid: string): Promise<UserProfile | null> {
+  const normalized = codeOrUid.trim();
+  if (!normalized) return null;
+
+  try {
+    const byCodeSnap = await getDocs(
+      query(collection(db, "users"), where("referral_code", "==", normalized.toUpperCase()))
+    );
+    if (!byCodeSnap.empty) {
+      const d = byCodeSnap.docs[0];
+      return { id: d.id, ...d.data() } as UserProfile;
+    }
+
+    const bySsidSnap = await getDocs(
+      query(collection(db, "users"), where("ssid", "==", normalized.toUpperCase()))
+    );
+    if (!bySsidSnap.empty) {
+      const d = bySsidSnap.docs[0];
+      return { id: d.id, ...d.data() } as UserProfile;
+    }
+
+    const byUid = await getUserProfile(normalized);
+    if (byUid) return byUid;
+  } catch (err) {
+    console.warn("Referral lookup error:", err);
+  }
+  return null;
+}
+
+export async function processReferralSignup(params: {
+  newUserId: string;
+  newUserName?: string;
+  newUserEmail?: string;
+  referralCodeOrUid: string;
+}): Promise<boolean> {
+  const { newUserId, newUserName, newUserEmail, referralCodeOrUid } = params;
+  const cleaned = referralCodeOrUid.trim();
+  if (!newUserId || !cleaned) return false;
+
+  try {
+    const refDocRef = doc(db, "referrals", newUserId);
+    const existingRef = await getDoc(refDocRef);
+    if (existingRef.exists()) return false;
+
+    const referrer = await findReferrerByCodeOrUid(cleaned);
+    if (!referrer) return false;
+
+    const referrerId = referrer.user_id || referrer.id || "";
+    if (!referrerId || referrerId === newUserId) return false;
+    if (
+      newUserEmail &&
+      referrer.email &&
+      referrer.email.toLowerCase().trim() === newUserEmail.toLowerCase().trim()
+    ) {
+      return false;
+    }
+
+    const settings = await getSiteSettings();
+    const pts = normalizePointsConfig(settings.points_config).referral_points;
+    const now = new Date().toISOString();
+
+    await setDoc(refDocRef, {
+      referrer_id: referrerId,
+      referred_id: newUserId,
+      referred_name: newUserName || "New Student",
+      referred_email: newUserEmail || "",
+      referral_code: referrer.referral_code || cleaned.toUpperCase(),
+      points_awarded: pts,
+      status: "completed",
+      created_at: now,
+    });
+
+    if (pts > 0) {
+      const txRef = doc(db, "point_transactions", `ref_${newUserId}`);
+      const existingTx = await getDoc(txRef);
+      if (!existingTx.exists()) {
+        await setDoc(txRef, {
+          user_id: referrerId,
+          action_type: "referral",
+          points: pts,
+          description: `Successful referral: ${newUserName || "New student"} joined StudySpark`,
+          reference_id: newUserId,
+          related_user_id: newUserId,
+          created_at: now,
+        });
+      }
+    }
+
+    return true;
+  } catch (err) {
+    console.warn("Referral processing skipped:", err);
+    return false;
+  }
+}
+
+export async function awardNoteApprovedPoints(note: NoteItem): Promise<boolean> {
+  if (!note?.id || !note?.user_id) return false;
+  if (!note.is_approved && note.ai_status !== "Approved") return false;
+
+  try {
+    const txId = `note_${note.id}`;
+    const txRef = doc(db, "point_transactions", txId);
+    const existing = await getDoc(txRef);
+    if (existing.exists()) return false;
+
+    const settings = await getSiteSettings();
+    const pts = normalizePointsConfig(settings.points_config).note_upload_points;
+    if (pts <= 0) return false;
+
+    await setDoc(txRef, {
+      user_id: note.user_id,
+      action_type: "note_upload",
+      points: pts,
+      description: `Approved note uploaded: ${note.title}`,
+      reference_id: note.id,
+      created_at: new Date().toISOString(),
+    });
+    return true;
+  } catch (err) {
+    console.warn("Note approval point award skipped:", err);
+    return false;
+  }
+}
+
+export async function recordNoteDownload(note: NoteItem, downloaderUid?: string): Promise<void> {
+  if (!note?.id) return;
+  try {
+    // Only authenticated users can update note download count / award points cleanly per Firestore rules
+    if (!downloaderUid) return;
+
+    const dlId = `${note.id}_${downloaderUid}`;
+    const dlRef = doc(db, "note_downloads", dlId);
+    const isSelfDownload = note.user_id === downloaderUid;
+
+    if (!isSelfDownload) {
+      const existingDl = await getDoc(dlRef);
+      if (existingDl.exists()) {
+        return; // Prevent repeated downloads by same user from inflating points/counts
+      }
+
+      const settings = await getSiteSettings();
+      const pts = normalizePointsConfig(settings.points_config).note_download_points;
+      const now = new Date().toISOString();
+
+      await setDoc(dlRef, {
+        note_id: note.id,
+        downloader_id: downloaderUid,
+        uploader_id: note.user_id,
+        points_awarded: pts,
+        created_at: now,
+      });
+
+      await updateDoc(doc(db, "notes", note.id), {
+        downloads_count: increment(1),
+      });
+
+      if (pts > 0 && note.user_id) {
+        const txId = `dl_${note.id}_${downloaderUid}`;
+        const txRef = doc(db, "point_transactions", txId);
+        const existingTx = await getDoc(txRef);
+        if (!existingTx.exists()) {
+          await setDoc(txRef, {
+            user_id: note.user_id,
+            action_type: "note_download",
+            points: pts,
+            description: `Note downloaded by a student: ${note.title}`,
+            reference_id: note.id,
+            related_user_id: downloaderUid,
+            created_at: now,
+          });
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("Download tracking skipped:", err);
+  }
+}
+
+export async function incrementNoteView(noteId: string): Promise<void> {
+  if (!noteId) return;
+  try {
+    await updateDoc(doc(db, "notes", noteId), {
+      views_count: increment(1),
+    });
+  } catch {
+    // Non-blocking best effort
+  }
+}
+
+export async function getAnnualAwards(): Promise<AnnualAwardItem[]> {
+  try {
+    const snap = await getDocs(collection(db, "annual_awards"));
+    const list: AnnualAwardItem[] = [];
+    snap.forEach((d) => {
+      list.push({ id: d.id, ...d.data() } as AnnualAwardItem);
+    });
+    return list.sort((a, b) => Number(b.year) - Number(a.year));
+  } catch (err) {
+    console.error("Error getting annual awards:", err);
+    return [];
+  }
+}
+
+export async function upsertAnnualAward(award: AnnualAwardItem): Promise<void> {
+  const docId = String(award.year);
+  await setDoc(doc(db, "annual_awards", docId), {
+    ...award,
+    id: docId,
+    published_at: award.published_at || new Date().toISOString(),
   }, { merge: true });
+}
+
+export async function getLeaderboardDataset(): Promise<{
+  users: UserProfile[];
+  notes: NoteItem[];
+  transactions: PointTransactionItem[];
+  referrals: ReferralRecordItem[];
+  annualAwards: AnnualAwardItem[];
+}> {
+  const [users, notes, transactions, referrals, annualAwards] = await Promise.all([
+    getAllUsers(),
+    getApprovedNotes(),
+    getAllPointTransactions(),
+    getAllReferrals(),
+    getAnnualAwards(),
+  ]);
+
+  return { users, notes, transactions, referrals, annualAwards };
 }
 
 /* =========================================================================

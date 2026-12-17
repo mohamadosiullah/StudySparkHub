@@ -10,7 +10,9 @@ import {
   getApprovedNotes,
   getUserFavorites,
   toggleFavorite,
-  sendChatRequest
+  sendChatRequest,
+  incrementNoteView,
+  recordNoteDownload
 } from "@/integrations/firebase/db";
 import { ADMIN_EMAILS } from "@/integrations/firebase/config";
 import { EDUCATION_CLASSES, NoteItem } from "@/integrations/firebase/types";
@@ -129,7 +131,7 @@ const SubjectPage = () => {
           name="description"
           content={`Browse and download verified ${title} notes, chapters, formulas, and study resources on StudySpark.`}
         />
-        <link rel="canonical" href={`https://studysparknote.lovable.app/subjects/${encodeURIComponent(subject || "")}`} />
+        <link rel="canonical" href={`https://studyspark.mohamadosiullah.com.np/subjects/${encodeURIComponent(subject || "")}`} />
       </Helmet>
 
       <div className="section-container">
@@ -255,7 +257,10 @@ const SubjectPage = () => {
                             size="sm"
                             variant="outline"
                             className="flex-1 gap-1.5 text-xs h-9 cursor-pointer hover:bg-secondary"
-                            onClick={() => setViewingNote(note)}
+                            onClick={() => {
+                              setViewingNote(note);
+                              incrementNoteView(note.id);
+                            }}
                           >
                             <Eye className="h-3.5 w-3.5 text-accent" /> View PDF
                           </Button>
@@ -264,6 +269,7 @@ const SubjectPage = () => {
                             className="flex-1 gap-1.5 text-xs h-9 gradient-spark text-spark-foreground border-0 font-medium cursor-pointer shadow-xs"
                             onClick={() => {
                               downloadNoteDocument(note.file_url!, note.file_name || `${note.title}.pdf`);
+                              recordNoteDownload(note, user?.uid);
                               toast({ title: "Downloading PDF...", description: `${note.title}` });
                             }}
                           >
@@ -308,6 +314,7 @@ const SubjectPage = () => {
 
       {/* Integrated In-App Document & PDF Viewer Modal */}
       <DocumentViewerModal
+        note={viewingNote}
         isOpen={!!viewingNote}
         onClose={() => setViewingNote(null)}
         documentUrl={viewingNote?.file_url}

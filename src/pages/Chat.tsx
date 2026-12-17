@@ -28,7 +28,9 @@ const Chat = () => {
   const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [input, setInput] = useState("");
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const lastThreadKeyRef = useRef<string>("");
+  const lastMsgCountRef = useRef<number>(0);
   const [userSearch, setUserSearch] = useState("");
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -81,23 +83,41 @@ const Chat = () => {
     (r) => r.receiver_id === user?.uid && r.status === "pending"
   );
 
-  // Polling / fetching active messages
+  // Polling / fetching active messages without triggering page-level scrolls
   const fetchActiveMessages = async () => {
     if (!user || !selectedUser) return;
     const otherId = selectedUser.user_id || selectedUser.id || "";
     const msgs = await getChatMessagesBetween(user.uid, otherId);
-    setMessages(msgs);
+    setMessages((prev) => {
+      if (
+        prev.length === msgs.length &&
+        prev[prev.length - 1]?.id === msgs[msgs.length - 1]?.id
+      ) {
+        return prev;
+      }
+      return msgs;
+    });
   };
 
   useEffect(() => {
-    fetchActiveMessages();
-    const interval = setInterval(fetchActiveMessages, 3000);
+    void fetchActiveMessages();
+    const interval = setInterval(() => void fetchActiveMessages(), 3000);
     return () => clearInterval(interval);
   }, [selectedUser, user]);
 
   useEffect(() => {
-    scrollRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const threadKey = selectedUser?.user_id || selectedUser?.id || "";
+    const threadChanged = threadKey !== lastThreadKeyRef.current;
+    const hasNewMessages = messages.length > lastMsgCountRef.current;
+
+    if (threadChanged || hasNewMessages) {
+      el.scrollTop = el.scrollHeight;
+    }
+    lastThreadKeyRef.current = threadKey;
+    lastMsgCountRef.current = messages.length;
+  }, [messages, selectedUser]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -193,9 +213,9 @@ const Chat = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 h-[650px] rounded-2xl border border-border bg-card overflow-hidden shadow-sm">
+        <div className="grid grid-cols-1 lg:grid-cols-3 h-[calc(100dvh-11rem)] min-h-[540px] max-h-[680px] rounded-2xl border border-border bg-card overflow-hidden shadow-sm">
           {/* Left panel: Contacts and Requests */}
-          <div className="border-r border-border p-4 flex flex-col justify-between bg-card">
+          <div className="border-b lg:border-b-0 lg:border-r border-border p-4 flex flex-col justify-between bg-card min-h-0 overflow-hidden max-h-[240px] lg:max-h-none">
             <div>
               {/* Section Toggle */}
               <div className="flex gap-2 p-1 bg-secondary rounded-xl mb-4">
@@ -311,11 +331,11 @@ const Chat = () => {
           </div>
 
           {/* Right panel: Active Chat Thread */}
-          <div className="lg:col-span-2 flex flex-col justify-between bg-card/40">
+          <div className="lg:col-span-2 flex flex-col justify-between bg-card/40 min-h-0 overflow-hidden">
             {selectedUser ? (
               <>
                 {/* Header */}
-                <div className="p-4 border-b border-border bg-card flex items-center justify-between">
+                <div className="p-4 border-b border-border bg-card flex items-center justify-between shrink-0">
                   <div className="flex items-center gap-3">
                     <div className="h-9 w-9 rounded-xl bg-accent/10 text-accent flex items-center justify-center font-bold text-sm">
                       {selectedUser.full_name?.charAt(0) || "S"}
@@ -332,7 +352,7 @@ const Chat = () => {
                 </div>
 
                 {/* Messages Body */}
-                <div className="flex-1 p-5 overflow-y-auto space-y-3">
+                <div ref={messagesContainerRef} className="flex-1 min-h-0 p-5 overflow-y-auto space-y-3 overscroll-contain">
                   {messages.map((m) => {
                     const isMe = m.sender_id === user?.uid;
                     return (
@@ -359,12 +379,11 @@ const Chat = () => {
                     );
                   })}
                   {messages.length === 0 && (
-                    <div className="text-center py-20 text-muted-foreground text-xs">
+                    <div className="text-center py-16 text-muted-foreground text-xs">
                       <MessageSquare className="h-8 w-8 mx-auto mb-2 opacity-50" />
                       Say hello to {selectedUser.full_name || "Student"} and discuss your coursework!
                     </div>
                   )}
-                  <div ref={scrollRef} />
                 </div>
 
                 {/* Input form */}

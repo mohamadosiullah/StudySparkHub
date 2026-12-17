@@ -1,7 +1,5 @@
 import { useState, useEffect, useRef } from "react";
 import CloudUserManagement from "@/components/CloudUserManagement";
-import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
-import { storage } from "@/integrations/firebase/config";
 import { useAuth } from "@/hooks/useAuth";
 import { useNavigate, Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -80,19 +78,27 @@ import {
 } from "@/integrations/firebase/backupImport";
 import logo from "@/assets/logo.jpeg";
 import { downloadNoteDocument } from "@/utils/fileUtils";
-import { uploadDocumentToStorage } from "@/utils/fileStorage";
+import {
+  uploadDocumentToStorage,
+  uploadFounderPhotoToStorage,
+  MAX_FOUNDER_PHOTO_BYTES,
+} from "@/utils/fileStorage";
 import { DocumentViewerModal } from "@/components/DocumentViewerModal";
-import type {
-  UserProfile,
-  NoteItem,
-  ImportantQuestionItem,
-  ReviewItem,
-  ContactMessageItem,
-  NoticeItem,
-  AdminNotificationItem,
-  ChatMessageItem
+import {
+  DEFAULT_POINTS_CONFIG,
+  EDUCATION_CLASSES,
+  type UserProfile,
+  type NoteItem,
+  type NoteAiStatus,
+  type PointsConfig,
+  type ImportantQuestionItem,
+  type ReviewItem,
+  type ContactMessageItem,
+  type NoticeItem,
+  type AdminNotificationItem,
+  type ChatMessageItem
 } from "@/integrations/firebase/types";
-import { EDUCATION_CLASSES } from "@/integrations/firebase/types";
+import { getNoteEffectiveAiStatus, normalizePointsConfig } from "@/utils/rewards";
 import {
   DashboardOverviewSkeleton,
   DashboardCardsSkeleton,
@@ -215,7 +221,11 @@ const AdminDashboard = () => {
   const [warningUserId, setWarningUserId] = useState("");
   const [sendingWarning, setSendingWarning] = useState(false);
 
-  // Founder & Site Settings form
+  // Founder, Website, Copyright & Points Settings form
+  const [websiteName, setWebsiteName] = useState("StudySpark");
+  const [copyrightYear, setCopyrightYear] = useState(String(new Date().getFullYear()));
+  const [copyrightText, setCopyrightText] = useState("All rights reserved.");
+  const [pointsConfig, setPointsConfig] = useState<PointsConfig>(DEFAULT_POINTS_CONFIG);
   const [founderName, setFounderName] = useState("Mohamad Osiullah");
   const [founderInstitution, setFounderInstitution] = useState("Class 11 — NSS (NIST), Lainchaur");
   const [founderClass, setFounderClass] = useState("Class 11 & 12 Science");
@@ -223,6 +233,9 @@ const AdminDashboard = () => {
   const [founderEmail, setFounderEmail] = useState("mdasiullah195@gmail.com");
   const [founderPhotoUrl, setFounderPhotoUrl] = useState<string | null>(null);
   const [founderPhotoFile, setFounderPhotoFile] = useState<File | null>(null);
+  const [founderPhotoProgress, setFounderPhotoProgress] = useState(0);
+  const [founderPhotoProgressMsg, setFounderPhotoProgressMsg] = useState("");
+  const [founderPhotoError, setFounderPhotoError] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
   const [userSearchQuery, setUserSearchQuery] = useState("");
@@ -316,6 +329,10 @@ const AdminDashboard = () => {
         setNotifications(notifs);
       } else if (activeTab === "settings") {
         const s = await getSiteSettings();
+        setWebsiteName(s.website_name || "StudySpark");
+        setCopyrightYear(s.copyright_year || String(new Date().getFullYear()));
+        setCopyrightText(s.copyright_text || "All rights reserved.");
+        setPointsConfig(normalizePointsConfig(s.points_config));
         setFounderName(s.founder_name || "Mohamad Osiullah");
         setFounderInstitution(s.founder_institution || "Class 11 — NSS (NIST), Lainchaur");
         setFounderClass(s.founder_class || "Class 11 & 12 Science");
@@ -375,6 +392,10 @@ const AdminDashboard = () => {
       setNotices(nots);
       setReviews(revs);
       setContacts(msgs);
+      setWebsiteName(s.website_name || "StudySpark");
+      setCopyrightYear(s.copyright_year || String(new Date().getFullYear()));
+      setCopyrightText(s.copyright_text || "All rights reserved.");
+      setPointsConfig(normalizePointsConfig(s.points_config));
       setFounderName(s.founder_name || "Mohamad Osiullah");
       setFounderInstitution(s.founder_institution || "Class 12 — NSS (NIST), Lainchaur");
       setFounderClass(s.founder_class || "Class 12");
@@ -401,15 +422,42 @@ const AdminDashboard = () => {
   };
 
   // Note Actions
-  const handleApproveNote = async (noteId: string, approveState = true) => {
+  const handleApproveNote = async (
+    noteId: string,
+    approveState = true,
+    aiStatusOverride?: NoteAiStatus,
+    reviewReason?: string
+  ) => {
+    const resolvedStatus: NoteAiStatus =
+      aiStatusOverride || (approveState ? "Approved" : "Under AI Review");
     try {
-      setNotes(prev => prev.map(n => n.id === noteId ? { ...n, is_approved: approveState } : n));
-      await approveNote(noteId, approveState);
-      toast({ title: approveState ? "Note Approved & Published!" : "Note Unapproved" });
+      setNotes((prev) =>
+        prev.map((n) =>
+          n.id === noteId
+            ? {
+                ...n,
+                is_approved: approveState,
+                ai_status: resolvedStatus,
+                ...(reviewReason ? { ai_review_reason: reviewReason } : {}),
+              }
+            : n
+        )
+      );
+      await approveNote(noteId, approveState, resolvedStatus, reviewReason);
+      toast({
+        title:
+          resolvedStatus === "Approved"
+            ? "Note Approved & Published!"
+            : resolvedStatus === "Rejected"
+            ? "Note Marked as Rejected"
+            : "Note Moved to Review Queue",
+      });
       const n = await getAllNotes();
       setNotes(n);
       if (viewingNote?.id === noteId) {
-        setViewingNote(prev => prev ? { ...prev, is_approved: approveState } : null);
+        setViewingNote((prev) =>
+          prev ? { ...prev, is_approved: approveState, ai_status: resolvedStatus } : null
+        );
       }
     } catch (err: any) {
       console.error("Error updating approval:", err);
@@ -751,38 +799,64 @@ const AdminDashboard = () => {
     }
   };
 
-  // Save Site & Founder Settings
+  // Save Site, Copyright, Points & Founder Settings
+  const handleFounderPhotoSelect = (file: File | null) => {
+    setFounderPhotoError("");
+    setFounderPhotoProgress(0);
+    setFounderPhotoProgressMsg("");
+    if (!file) {
+      setFounderPhotoFile(null);
+      return;
+    }
+    if (file.size > MAX_FOUNDER_PHOTO_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      setFounderPhotoError(`Selected photo (${sizeMb} MB) exceeds the 200 MB limit.`);
+      setFounderPhotoFile(null);
+      return;
+    }
+    setFounderPhotoFile(file);
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingSettings(true);
+    setFounderPhotoError("");
     try {
       let photoUrl = founderPhotoUrl;
       if (founderPhotoFile) {
-        try {
-          const photoRef = ref(storage, `founder/founder_${Date.now()}`);
-          const snap = await uploadBytes(photoRef, founderPhotoFile);
-          photoUrl = await getDownloadURL(snap.ref);
-        } catch {
-          photoUrl = await new Promise((res) => {
-            const reader = new FileReader();
-            reader.onload = () => res(reader.result as string);
-            reader.readAsDataURL(founderPhotoFile);
-          });
-        }
+        photoUrl = await uploadFounderPhotoToStorage(founderPhotoFile, (pct, msg) => {
+          setFounderPhotoProgress(pct);
+          setFounderPhotoProgressMsg(msg);
+        });
       }
 
+      const cleanPoints = normalizePointsConfig(pointsConfig);
+
       await updateSiteSettings({
+        website_name: websiteName.trim() || "StudySpark",
+        copyright_year: copyrightYear.trim() || String(new Date().getFullYear()),
+        copyright_text: copyrightText.trim() || "All rights reserved.",
+        points_config: cleanPoints,
         founder_name: founderName.trim(),
         founder_institution: founderInstitution.trim(),
         founder_class: founderClass.trim(),
         founder_address: founderAddress.trim(),
         founder_email: founderEmail.trim(),
-        founder_photo_url: photoUrl
+        founder_photo_url: photoUrl,
       });
 
-      toast({ title: "Site & Founder Settings Saved!", description: "Footer and homepage metadata updated." });
+      setFounderPhotoUrl(photoUrl);
+      setFounderPhotoFile(null);
+      setFounderPhotoProgress(0);
+      setFounderPhotoProgressMsg("");
+      toast({
+        title: "Site Settings Saved!",
+        description: "Copyright footer, reward point rules, and founder profile updated live.",
+      });
     } catch (err: any) {
-      toast({ variant: "destructive", title: "Failed to save settings", description: err.message });
+      const message = err?.message || "Failed to upload photo or save site settings.";
+      setFounderPhotoError(message);
+      toast({ variant: "destructive", title: "Failed to save settings", description: message });
     } finally {
       setSavingSettings(false);
     }
@@ -1697,7 +1771,16 @@ const AdminDashboard = () => {
                   <DashboardCardsSkeleton count={4} />
                 ) : (
                 <div className="space-y-3">
-                  {filteredNotes.map((note) => (
+                  {filteredNotes.map((note) => {
+                    const aiStatus = getNoteEffectiveAiStatus(note);
+                    const statusBadgeClass =
+                      aiStatus === "Approved"
+                        ? "bg-green-500/10 text-green-600 border-green-500/20"
+                        : aiStatus === "Rejected" || aiStatus === "Duplicate Detected"
+                        ? "bg-destructive/10 text-destructive border-destructive/20"
+                        : "bg-amber-500/10 text-amber-600 border-amber-500/20";
+
+                    return (
                     <div
                       key={note.id}
                       className="group rounded-2xl border border-border bg-card p-4 sm:p-5 shadow-xs transition-all hover:border-accent/40 flex flex-col md:flex-row md:items-center justify-between gap-4"
@@ -1718,20 +1801,14 @@ const AdminDashboard = () => {
                             </span>
                           )}
                           <span
-                            className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full flex items-center gap-1 ${
-                              note.is_approved
-                                ? "bg-green-500/10 text-green-600 border border-green-500/20"
-                                : "bg-amber-500/10 text-amber-600 border border-amber-500/20"
-                            }`}
+                            className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border flex items-center gap-1 ${statusBadgeClass}`}
                           >
-                            {note.is_approved ? (
+                            {aiStatus === "Approved" ? (
                               <>
-                                <CheckCircle2 className="h-3 w-3" /> Approved & Live
+                                <CheckCircle2 className="h-3 w-3" /> Approved
                               </>
                             ) : (
-                              <>
-                                ⏳ Pending Approval
-                              </>
+                              aiStatus
                             )}
                           </span>
                         </div>
@@ -1746,6 +1823,18 @@ const AdminDashboard = () => {
                           </p>
                         )}
 
+                        {(note.ai_review_reason || note.matched_note_title || note.similarity_score) && (
+                          <div className="rounded-xl border border-border/70 bg-secondary/35 px-3 py-2 text-[11px] text-muted-foreground space-y-0.5">
+                            {note.similarity_score !== undefined && note.similarity_score > 0 && (
+                              <p className="font-semibold text-foreground tabular-nums">
+                                Similarity: {Math.round(note.similarity_score * 100)}%
+                                {note.matched_note_title ? ` • Matched: "${note.matched_note_title}"` : ""}
+                              </p>
+                            )}
+                            {note.ai_review_reason && <p>{note.ai_review_reason}</p>}
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground pt-1">
                           <span>
                             Contributed by: <strong className="text-foreground">{note.uploader_name || "Community Member"}</strong>
@@ -1755,7 +1844,7 @@ const AdminDashboard = () => {
                           {note.views_count !== undefined && (
                             <>
                               <span>•</span>
-                              <span>{note.views_count} views</span>
+                              <span className="tabular-nums">{note.views_count} views</span>
                             </>
                           )}
                         </div>
@@ -1803,23 +1892,46 @@ const AdminDashboard = () => {
                           </a>
                         )}
 
-                        {/* Approve / Unapprove Toggle */}
+                        {/* Approve / Reject / Override Controls */}
                         {!note.is_approved ? (
-                          <Button
-                            size="sm"
-                            className="h-8 text-xs gradient-spark text-spark-foreground border-0 gap-1 shadow-xs cursor-pointer"
-                            onClick={() => handleApproveNote(note.id, true)}
-                            title="Approve note for public store"
-                          >
-                            <CheckCircle className="h-3.5 w-3.5" /> Approve
-                          </Button>
+                          <>
+                            <Button
+                              size="sm"
+                              className="h-8 text-xs gradient-spark text-spark-foreground border-0 gap-1 shadow-xs cursor-pointer"
+                              onClick={() =>
+                                handleApproveNote(
+                                  note.id,
+                                  true,
+                                  "Approved",
+                                  aiStatus === "Duplicate Detected" || aiStatus === "Rejected"
+                                    ? "Approved via admin override."
+                                    : undefined
+                                )
+                              }
+                              title="Approve note for public store"
+                            >
+                              <CheckCircle className="h-3.5 w-3.5" />
+                              {aiStatus === "Duplicate Detected" || aiStatus === "Rejected" ? "Override & Approve" : "Approve"}
+                            </Button>
+                            {aiStatus !== "Rejected" && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8 text-xs text-destructive border-destructive/30 hover:bg-destructive/10 cursor-pointer"
+                                onClick={() => handleApproveNote(note.id, false, "Rejected", "Rejected by admin moderator.")}
+                                title="Reject note"
+                              >
+                                <XCircle className="h-3.5 w-3.5 mr-1" /> Reject
+                              </Button>
+                            )}
+                          </>
                         ) : (
                           <Button
                             size="sm"
                             variant="secondary"
                             className="h-8 text-xs text-muted-foreground hover:text-amber-600 gap-1 cursor-pointer"
-                            onClick={() => handleApproveNote(note.id, false)}
-                            title="Set note back to pending"
+                            onClick={() => handleApproveNote(note.id, false, "Under AI Review")}
+                            title="Set note back to pending review"
                           >
                             Unapprove
                           </Button>
@@ -1848,7 +1960,8 @@ const AdminDashboard = () => {
                         </Button>
                       </div>
                     </div>
-                  ))}
+                  );
+                })}
 
                   {filteredNotes.length === 0 && (
                     <div className="rounded-2xl border border-dashed border-border p-10 text-center bg-card/50">
@@ -2645,77 +2758,230 @@ const AdminDashboard = () => {
             </div>
           )}
 
-          {/* Tab: Site & Founder Settings */}
+          {/* Tab: Site, Copyright, Points & Founder Settings */}
           {activeTab === "settings" && (
-            <div className="max-w-xl space-y-4">
-              <h2 className="font-heading text-lg font-bold text-foreground border-b border-border pb-3">Site & Founder Information Settings</h2>
-              <form onSubmit={handleSaveSettings} className="space-y-4 rounded-2xl border border-border bg-card p-6 shadow-xs">
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-foreground">Founder Full Name</label>
-                  <input
-                    required
-                    value={founderName}
-                    onChange={(e) => setFounderName(e.target.value)}
-                    placeholder="Mohamad Osiullah"
-                    className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                  />
-                </div>
+            <div className="max-w-2xl space-y-5">
+              <div className="border-b border-border pb-3">
+                <h2 className="font-heading text-lg font-bold text-foreground">
+                  Website, Copyright, Rewards & Founder Settings
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Customize global website branding, dynamic footer copyright text, student reward point values, and founder photo (up to 200 MB).
+                </p>
+              </div>
 
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-foreground">Founder Institution / College</label>
-                  <input
-                    value={founderInstitution}
-                    onChange={(e) => setFounderInstitution(e.target.value)}
-                    placeholder="Class 11 — NSS (NIST), Lainchaur"
-                    className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                  />
-                </div>
+              <form onSubmit={handleSaveSettings} className="space-y-6 rounded-2xl border border-border bg-card p-6 shadow-xs">
+                {/* Website Branding & Dynamic Copyright */}
+                <div className="space-y-4">
+                  <h3 className="font-heading font-bold text-sm text-foreground flex items-center gap-2">
+                    <Sparkles className="h-4 w-4 text-accent" /> Website & Dynamic Copyright Footer
+                  </h3>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="mb-1.5 block text-xs font-semibold text-foreground">Website Name</label>
+                      <input
+                        required
+                        value={websiteName}
+                        onChange={(e) => setWebsiteName(e.target.value)}
+                        placeholder="StudySpark"
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-xs font-semibold text-foreground">Copyright Year</label>
+                      <input
+                        required
+                        value={copyrightYear}
+                        onChange={(e) => setCopyrightYear(e.target.value)}
+                        placeholder="2026"
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground tabular-nums focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                  </div>
+
                   <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-foreground">Class / Grade Level</label>
+                    <label className="mb-1.5 block text-xs font-semibold text-foreground">Copyright Statement</label>
                     <input
-                      value={founderClass}
-                      onChange={(e) => setFounderClass(e.target.value)}
-                      placeholder="Class 11 & 12 Science"
-                      className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      value={copyrightText}
+                      onChange={(e) => setCopyrightText(e.target.value)}
+                      placeholder="All rights reserved."
+                      className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                    <p className="mt-1.5 text-[11px] text-muted-foreground">
+                      Footer preview: © {copyrightYear || new Date().getFullYear()} {websiteName || "StudySpark"}. {copyrightText || "All rights reserved."}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Configurable Student Reward Points */}
+                <div className="space-y-4 pt-4 border-t border-border">
+                  <h3 className="font-heading font-bold text-sm text-foreground flex items-center gap-2">
+                    <Star className="h-4 w-4 text-amber-500" /> Student Reward Points Configuration
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1.5 block text-xs font-semibold text-foreground">New Registration Bonus</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        value={pointsConfig.registration_points}
+                        onChange={(e) =>
+                          setPointsConfig((p) => ({ ...p, registration_points: Number(e.target.value) || 0 }))
+                        }
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground tabular-nums focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-xs font-semibold text-foreground">Approved Note Upload</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        value={pointsConfig.note_upload_points}
+                        onChange={(e) =>
+                          setPointsConfig((p) => ({ ...p, note_upload_points: Number(e.target.value) || 0 }))
+                        }
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground tabular-nums focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-xs font-semibold text-foreground">Successful Referral</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        value={pointsConfig.referral_points}
+                        onChange={(e) =>
+                          setPointsConfig((p) => ({ ...p, referral_points: Number(e.target.value) || 0 }))
+                        }
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground tabular-nums focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-xs font-semibold text-foreground">Unique Note Download</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        value={pointsConfig.note_download_points}
+                        onChange={(e) =>
+                          setPointsConfig((p) => ({ ...p, note_download_points: Number(e.target.value) || 0 }))
+                        }
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground tabular-nums focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Founder Profile */}
+                <div className="space-y-4 pt-4 border-t border-border">
+                  <h3 className="font-heading font-bold text-sm text-foreground flex items-center gap-2">
+                    <Shield className="h-4 w-4 text-accent" /> Founder Information & Photo (Up to 200 MB)
+                  </h3>
+
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-foreground">Founder Full Name</label>
+                    <input
+                      required
+                      value={founderName}
+                      onChange={(e) => setFounderName(e.target.value)}
+                      placeholder="Mohamad Osiullah"
+                      className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                     />
                   </div>
+
                   <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-foreground">Address / City</label>
+                    <label className="mb-1.5 block text-xs font-semibold text-foreground">Founder Institution / College</label>
                     <input
-                      value={founderAddress}
-                      onChange={(e) => setFounderAddress(e.target.value)}
-                      placeholder="Kathmandu, Nepal"
-                      className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      value={founderInstitution}
+                      onChange={(e) => setFounderInstitution(e.target.value)}
+                      placeholder="Class 11 — NSS (NIST), Lainchaur"
+                      className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                     />
                   </div>
-                </div>
 
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-foreground">Founder Official Email</label>
-                  <input
-                    required
-                    type="email"
-                    value={founderEmail}
-                    onChange={(e) => setFounderEmail(e.target.value)}
-                    placeholder="mdasiullah195@gmail.com"
-                    className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                  />
-                </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="mb-1.5 block text-xs font-semibold text-foreground">Class / Grade Level</label>
+                      <input
+                        value={founderClass}
+                        onChange={(e) => setFounderClass(e.target.value)}
+                        placeholder="Class 11 & 12 Science"
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-xs font-semibold text-foreground">Address / City</label>
+                      <input
+                        value={founderAddress}
+                        onChange={(e) => setFounderAddress(e.target.value)}
+                        placeholder="Kathmandu, Nepal"
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                  </div>
 
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-foreground">Founder Photo (Optional Upload)</label>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => setFounderPhotoFile(e.target.files?.[0] || null)}
-                    className="w-full text-xs text-foreground file:mr-3 file:rounded-lg file:border-0 file:bg-accent/10 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-accent cursor-pointer"
-                  />
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-foreground">Founder Official Email</label>
+                    <input
+                      required
+                      type="email"
+                      value={founderEmail}
+                      onChange={(e) => setFounderEmail(e.target.value)}
+                      placeholder="mdasiullah195@gmail.com"
+                      className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-foreground">
+                      Founder Photo (Supports up to 200 MB)
+                    </label>
+                    {founderPhotoUrl && (
+                      <div className="flex items-center gap-3 rounded-xl border border-border bg-secondary/30 p-2.5">
+                        <img
+                          src={founderPhotoUrl}
+                          alt="Current Founder Photo"
+                          className="h-12 w-12 rounded-xl object-cover ring-1 ring-border"
+                        />
+                        <div className="min-w-0 flex-1 text-xs">
+                          <p className="font-semibold text-foreground">Current Founder Photo</p>
+                          <p className="text-[11px] text-muted-foreground truncate">
+                            {founderPhotoFile ? `Pending replacement: ${founderPhotoFile.name} (${(founderPhotoFile.size / (1024 * 1024)).toFixed(2)} MB)` : "Saved in Firebase Storage"}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleFounderPhotoSelect(e.target.files?.[0] || null)}
+                      className="w-full text-xs text-foreground file:mr-3 file:rounded-lg file:border-0 file:bg-accent/10 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-accent cursor-pointer"
+                    />
+                    {founderPhotoError && (
+                      <p className="text-xs text-destructive font-medium">{founderPhotoError}</p>
+                    )}
+                    {savingSettings && founderPhotoProgress > 0 && (
+                      <div className="space-y-1 rounded-xl border border-accent/20 bg-accent/5 p-3">
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-foreground tabular-nums">
+                          <span>{founderPhotoProgressMsg || "Uploading founder photo..."}</span>
+                          <span>{founderPhotoProgress}%</span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
+                          <div
+                            className="h-full gradient-spark transition-all duration-200"
+                            style={{ width: `${founderPhotoProgress}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <Button type="submit" disabled={savingSettings} className="w-full gradient-spark text-spark-foreground font-semibold border-0 h-11">
-                  {savingSettings ? "Saving Settings..." : "Save & Update Site Info"}
+                  {savingSettings ? "Saving & Uploading..." : "Save & Update Site Settings"}
                 </Button>
               </form>
             </div>
@@ -2729,6 +2995,7 @@ const AdminDashboard = () => {
           VIEW NOTE DOCUMENT MODAL (Integrated Viewer with Zoom, Rotation & Download)
           ========================================================================= */}
       <DocumentViewerModal
+        note={viewingNote}
         isOpen={!!viewingNote}
         onClose={() => setViewingNote(null)}
         documentUrl={viewingNote?.file_url}
