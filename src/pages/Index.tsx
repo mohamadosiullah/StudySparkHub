@@ -50,14 +50,14 @@ import {
   getPublicAnswers,
   addPublicAnswer,
   getReviews
-} from "@/integrations/firebase/db";
+} from "@/integrations/supabase/db";
 import {
   computeAnnualAwardWinner,
   computeStudentMetrics,
   getTopContributorOfMonth,
   getYearNumber,
 } from "@/utils/rewards";
-import type { PublicQuestionItem, PublicAnswerItem, ReviewItem } from "@/integrations/firebase/types";
+import type { PublicQuestionItem, PublicAnswerItem, ReviewItem } from "@/integrations/supabase/domainTypes";
 
 const subjects = [
   { name: "Physics", path: "/subjects/physics", icon: Atom, count: "All Chapters", desc: "Mechanics, Optics, Thermodynamics, Modern Physics" },
@@ -86,7 +86,7 @@ const Index = () => {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  // Data fetching with react-query & Firestore
+  // Data fetching with react-query & Supabase
   const { data: recentNotes = [] } = useQuery({
     queryKey: ["recent-notes"],
     queryFn: () => getApprovedNotes(),
@@ -108,9 +108,9 @@ const Index = () => {
   });
 
   const { data: favorites = [] } = useQuery({
-    queryKey: ["user-favorites", user?.uid],
+    queryKey: ["user-favorites", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getUserFavorites(user.uid) : []),
+    queryFn: () => (user ? getUserFavorites(user.id) : []),
   });
 
   const { data: publicQuestions = [] } = useQuery({
@@ -135,7 +135,7 @@ const Index = () => {
       toast({ variant: "destructive", title: "Please log in", description: "You need an account to favorite notes." });
       return;
     }
-    const isAdded = await toggleFavorite(user.uid, noteId);
+    const isAdded = await toggleFavorite(user.id, noteId);
     toast({
       title: isAdded ? "Added to Favorites" : "Removed from Favorites"
     });
@@ -147,7 +147,7 @@ const Index = () => {
     if (!qText.trim()) return;
     const authorName = qName.trim() || profile?.full_name || user?.email?.split("@")[0] || "Student";
     await addPublicQuestion({
-      user_id: user?.uid || "guest",
+      user_id: user?.id || "guest",
       question: qText.trim(),
       author_name: authorName,
       created_at: new Date().toISOString()
@@ -163,7 +163,7 @@ const Index = () => {
     const authorName = answerName.trim() || profile?.full_name || user?.email?.split("@")[0] || "Student";
     await addPublicAnswer({
       question_id: questionId,
-      user_id: user?.uid || "guest",
+      user_id: user?.id || "guest",
       author_name: authorName,
       answer: answerText.trim(),
       created_at: new Date().toISOString()
@@ -184,6 +184,7 @@ const Index = () => {
       notes: leaderboardData.notes,
       transactions: leaderboardData.transactions,
       referrals: leaderboardData.referrals,
+      pointsConfig: leaderboardData.pointsConfig,
     });
   }, [leaderboardData]);
 

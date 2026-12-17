@@ -36,11 +36,12 @@ import {
   getAllUsers,
   recordNoteDownload,
   incrementNoteView
-} from "@/integrations/firebase/db";
-import { storage } from "@/integrations/firebase/config";
-import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
+} from "@/integrations/supabase/db";
+import { uploadImageAsset } from "@/utils/fileStorage";
 import { getNoteEffectiveAiStatus } from "@/utils/rewards";
 import { downloadNoteDocument } from "@/utils/fileUtils";
+import { DocumentViewerModal } from "@/components/DocumentViewerModal";
+import type { NoteItem } from "@/integrations/supabase/domainTypes";
 
 const Profile = () => {
   const { user, profile, updateProfileData, updateUserPassword } = useAuth();
@@ -62,9 +63,11 @@ const Profile = () => {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [viewingNote, setViewingNote] = useState<NoteItem | null>(null);
 
   const hasPasswordProvider = Boolean(
-    user?.providerData?.some((p) => p.providerId === "password")
+    user?.app_metadata?.provider === "email" ||
+      user?.identities?.some((i) => i.provider === "email")
   );
 
   useEffect(() => {
@@ -84,9 +87,9 @@ const Profile = () => {
   }, [profile]);
 
   const { data: myNotes = [] } = useQuery({
-    queryKey: ["my-notes", user?.uid],
+    queryKey: ["my-notes", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getUserNotes(user.uid) : []),
+    queryFn: () => (user ? getUserNotes(user.id) : []),
   });
 
   const { data: allNotes = [] } = useQuery({
@@ -95,24 +98,24 @@ const Profile = () => {
   });
 
   const { data: favNoteIds = [] } = useQuery({
-    queryKey: ["my-favorites-profile", user?.uid],
+    queryKey: ["my-favorites-profile", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getUserFavorites(user.uid) : []),
+    queryFn: () => (user ? getUserFavorites(user.id) : []),
   });
 
   const knownNotes = [...myNotes, ...allNotes.filter((n) => !myNotes.some((m) => m.id === n.id))];
   const myFavorites = knownNotes.filter((n) => favNoteIds.includes(n.id));
 
   const { data: warnings = [] } = useQuery({
-    queryKey: ["my-warnings", user?.uid],
+    queryKey: ["my-warnings", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getUserWarnings(user.uid) : []),
+    queryFn: () => (user ? getUserWarnings(user.id) : []),
   });
 
   const { data: chatRequests = [] } = useQuery({
-    queryKey: ["my-chat-requests", user?.uid],
+    queryKey: ["my-chat-requests", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getChatRequestsForUser(user.uid) : []),
+    queryFn: () => (user ? getChatRequestsForUser(user.id) : []),
   });
 
   const { data: allUsers = [] } = useQuery({
@@ -126,7 +129,7 @@ const Profile = () => {
   };
 
   const pendingRequests = chatRequests.filter(
-    (r) => r.receiver_id === user?.uid && r.status === "pending"
+    (r) => r.receiver_id === user?.id && r.status === "pending"
   );
 
   const handleAcceptRequest = async (requestId: string, senderId: string) => {
@@ -150,18 +153,7 @@ const Profile = () => {
     try {
       let finalAvatarUrl = avatarUrl;
       if (avatarFile) {
-        try {
-          const fileRef = ref(storage, `avatars/${user.uid}_${Date.now()}`);
-          const snap = await uploadBytes(fileRef, avatarFile);
-          finalAvatarUrl = await getDownloadURL(snap.ref);
-        } catch (storageErr) {
-          // Fallback to data URL
-          finalAvatarUrl = await new Promise((resolve) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result as string);
-            reader.readAsDataURL(avatarFile);
-          });
-        }
+        finalAvatarUrl = await uploadImageAsset(avatarFile, "Avatar");
       }
 
       await updateProfileData({
@@ -540,7 +532,7 @@ const Profile = () => {
                             onClick={() => {
                               incrementNoteView(note.id);
                               downloadNoteDocument(note.file_url!, note.file_name || `${note.title}.pdf`);
-                              recordNoteDownload(note, user?.uid);
+                              recordNoteDownload(note, user?.id);
                             }}
                           >
                             <Download className="h-3.5 w-3.5 mr-1" /> Download PDF
@@ -578,8 +570,16 @@ const Profile = () => {
                     </div>
                     {note.file_url && (
                       <div className="mt-4 pt-3 border-t border-border flex gap-2">
-                        <Button size="sm" variant="outline" className="flex-1 text-xs h-8" onClick={() => window.open(note.file_url, "_blank")}>
-                          Open PDF
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="flex-1 text-xs h-8"
+                          onClick={() => {
+                            incrementNoteView(note.id);
+                            setViewingNote(note);
+                          }}
+                        >
+                          View Document
                         </Button>
                       </div>
                     )}
@@ -660,6 +660,20 @@ const Profile = () => {
           </div>
         )}
       </div>
+
+      <DocumentViewerModal
+        note={viewingNote}
+        isOpen={!!viewingNote}
+        onClose={() => setViewingNote(null)}
+        documentUrl={viewingNote?.file_url}
+        documentTitle={viewingNote?.title}
+        subject={viewingNote?.subject}
+        chapter={viewingNote?.chapter}
+        classLevel={viewingNote?.class_level}
+        uploaderName={viewingNote?.uploader_name}
+        description={viewingNote?.description}
+        fileName={viewingNote?.file_name}
+      />
     </div>
   );
 };

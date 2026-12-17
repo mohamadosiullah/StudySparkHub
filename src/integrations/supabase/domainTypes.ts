@@ -56,8 +56,100 @@ export const EDUCATION_CLASSES = [
   "Bachelor / Undergraduate (B.Tech / B.Sc / B.Com / B.A / BCA / MBBS)",
   "Master / Postgraduate (M.Tech / M.Sc / M.Com / M.A / MBA / MCA)",
   "Competitive Exams (JEE / NEET / UPSC / GATE / IOE / CEE / Loksewa)",
-  "Other Higher Education"
+  "Other Higher Education",
 ];
+
+export type FileVisibility = "private" | "public";
+
+export interface StudyFileItem {
+  id: string;
+  user_id: string;
+  original_filename: string;
+  display_name: string;
+  storage_key: string;
+  mime_type: string;
+  file_extension: string;
+  size_bytes: number;
+  subject: string;
+  category: string;
+  folder_name: string;
+  description?: string;
+  visibility: FileVisibility;
+  checksum_sha256?: string | null;
+  created_at: string;
+  updated_at?: string;
+  owner_name?: string;
+  owner_email?: string;
+  owner_ssid?: string;
+  exists_in_r2?: boolean;
+}
+
+export interface StorageSettings {
+  id: string;
+  max_file_size_bytes: number;
+  default_user_quota_bytes: number;
+  platform_quota_bytes: number;
+  allowed_extensions: string[];
+  updated_at?: string;
+  updated_by?: string | null;
+}
+
+export const DEFAULT_STORAGE_SETTINGS: StorageSettings = {
+  id: "global",
+  max_file_size_bytes: 25 * 1024 * 1024, // 25 MB
+  default_user_quota_bytes: 500 * 1024 * 1024, // 500 MB
+  platform_quota_bytes: 10 * 1024 * 1024 * 1024, // 10 GB
+  allowed_extensions: ["pdf", "doc", "docx", "ppt", "pptx", "jpg", "jpeg", "png", "webp", "gif"],
+};
+
+export interface StorageQuotaSummary {
+  usedBytes: number;
+  quotaBytes: number;
+  remainingBytes: number;
+  percentageUsed: number;
+  fileCount: number;
+  maxFileSizeBytes: number;
+  platformUsedBytes?: number;
+  platformQuotaBytes?: number;
+}
+
+export interface StorageAuditLogItem {
+  id: string;
+  actor_user_id?: string | null;
+  target_user_id?: string | null;
+  file_id?: string | null;
+  storage_key?: string | null;
+  action: string;
+  details?: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AdminUserStorageSummary {
+  user_id: string;
+  full_name: string;
+  email: string;
+  ssid?: string;
+  used_bytes: number;
+  file_count: number;
+  quota_bytes: number;
+  has_custom_quota: boolean;
+}
+
+export interface AdminStorageOverview {
+  r2Connected: boolean;
+  bucketName: string;
+  settings: StorageSettings;
+  totalUsedBytes: number;
+  totalFilesCount: number;
+  activeUploadersCount: number;
+  publicFilesCount: number;
+  privateFilesCount: number;
+  users: AdminUserStorageSummary[];
+  files: StudyFileItem[];
+  largestFiles: StudyFileItem[];
+  recentUploads: StudyFileItem[];
+  auditLogs: StorageAuditLogItem[];
+}
 
 export interface NoteItem {
   id: string;
@@ -69,6 +161,9 @@ export interface NoteItem {
   file_url: string;
   file_name?: string;
   file_size?: number;
+  file_id?: string | null;
+  storage_key?: string | null;
+  visibility?: FileVisibility;
   user_id: string;
   uploader_name?: string;
   is_approved: boolean;
@@ -181,6 +276,7 @@ export interface SiteSettingsItem {
   copyright_year?: string;
   copyright_text?: string;
   points_config?: PointsConfig;
+  certified_annual_awards?: Record<string, AnnualAwardItem>;
   founder_name: string;
   founder_photo_url: string | null;
   founder_institution: string;

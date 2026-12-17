@@ -1,8 +1,6 @@
 import { getLocalDocument } from "./fileStorage";
+import { fetchR2ContentBlob, isProtectedR2Url } from "./r2Storage";
 
-/**
- * Converts a base64 data URI to a Blob
- */
 export function dataUriToBlob(dataURI: string): Blob {
   try {
     const parts = dataURI.split(",");
@@ -20,9 +18,6 @@ export function dataUriToBlob(dataURI: string): Blob {
   }
 }
 
-/**
- * Converts a File object to a base64 Data URI
- */
 export function fileToDataUri(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -32,10 +27,11 @@ export function fileToDataUri(file: File): Promise<string> {
   });
 }
 
-/**
- * Direct file downloader that handles HTTPS URLs, Blobs, Data URIs, and Local DB identifiers
- */
-export async function downloadNoteDocument(fileUrl: string, fileName?: string, defaultTitle?: string) {
+export async function downloadNoteDocument(
+  fileUrl: string,
+  fileName?: string,
+  defaultTitle?: string
+) {
   if (!fileUrl) {
     console.warn("No file URL provided for download.");
     return;
@@ -45,7 +41,18 @@ export async function downloadNoteDocument(fileUrl: string, fileName?: string, d
     .replace(/[^\w\s.-]/gi, "_")
     .trim();
 
-  // If it's a Local IndexedDB identifier
+  if (isProtectedR2Url(fileUrl)) {
+    const { blobUrl } = await fetchR2ContentBlob(fileUrl, "download");
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = cleanFileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => window.URL.revokeObjectURL(blobUrl), 2000);
+    return;
+  }
+
   if (fileUrl.startsWith("local-db://")) {
     try {
       const blob = await getLocalDocument(fileUrl);
@@ -65,7 +72,6 @@ export async function downloadNoteDocument(fileUrl: string, fileName?: string, d
     }
   }
 
-  // If it's a Data URI or Blob URL
   if (fileUrl.startsWith("data:") || fileUrl.startsWith("blob:")) {
     const link = document.createElement("a");
     link.href = fileUrl;
@@ -76,7 +82,6 @@ export async function downloadNoteDocument(fileUrl: string, fileName?: string, d
     return;
   }
 
-  // If it's a standard HTTP/HTTPS link
   try {
     const response = await fetch(fileUrl, { mode: "cors" });
     if (response.ok) {
@@ -95,7 +100,6 @@ export async function downloadNoteDocument(fileUrl: string, fileName?: string, d
     console.warn("Direct blob download failed, falling back to window trigger:", e);
   }
 
-  // Fallback trigger
   const link = document.createElement("a");
   link.href = fileUrl;
   link.target = "_blank";

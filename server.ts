@@ -14,6 +14,9 @@ async function startServer() {
     res.json({
       ok: true,
       aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      r2Configured: false,
+      r2Bucket: "studyspark-notes",
+      supabaseConfigured: Boolean(process.env.VITE_SUPABASE_URL || process.env.VITE_SUPABASE_PUBLISHABLE_KEY),
     });
   });
 
@@ -39,6 +42,14 @@ async function startServer() {
       const status = Number(err?.status) || 500;
       res.status(status).json({ error: err?.message || "Note analysis failed." });
     }
+  });
+
+  app.use(["/api/files", "/api/admin/storage"], (_req, res) => {
+    res.status(503).json({
+      r2Connected: false,
+      error:
+        "Cloudflare R2 binding NOTES_BUCKET (studyspark-notes) is only active on Cloudflare Workers or `wrangler dev`. Deploy with `npx wrangler deploy` to test live R2 uploads.",
+    });
   });
 
   if (process.env.NODE_ENV !== "production") {

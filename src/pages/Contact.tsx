@@ -3,7 +3,7 @@ import { Helmet } from "react-helmet-async";
 import { Send, Mail, User, MessageSquare, BookOpen, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
-import { addContactMessage, addAdminNotification } from "@/integrations/firebase/db";
+import { addContactMessage, addAdminNotification } from "@/integrations/supabase/db";
 
 const Contact = () => {
   const { toast } = useToast();

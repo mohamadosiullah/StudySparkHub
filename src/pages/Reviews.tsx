@@ -4,8 +4,8 @@ import { useAuth } from "@/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { Star, Send, MessageSquare, User, Sparkles } from "lucide-react";
-import { getReviews, addReview, addAdminNotification } from "@/integrations/firebase/db";
-import type { ReviewItem } from "@/integrations/firebase/types";
+import { getReviews, addReview, addAdminNotification } from "@/integrations/supabase/db";
+import type { ReviewItem } from "@/integrations/supabase/domainTypes";
 
 const Reviews = () => {
   const { user, profile } = useAuth();
@@ -53,7 +53,7 @@ const Reviews = () => {
     try {
       const reviewerDisplayName = name.trim() || profile?.full_name || user.email?.split("@")[0] || "Student";
       await addReview({
-        user_id: user.uid,
+        user_id: user.id,
         reviewer_name: reviewerDisplayName,
         rating,
         message: message.trim(),
@@ -64,7 +64,7 @@ const Reviews = () => {
         type: "review",
         message: `New ${rating}-star review from ${reviewerDisplayName}: "${message.substring(0, 30)}..."`,
         user_name: reviewerDisplayName,
-        user_id: user.uid
+        user_id: user.id
       });
 
       toast({ title: "Review Submitted!", description: "Thank you for supporting the StudySpark community." });

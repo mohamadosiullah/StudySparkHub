@@ -1,6 +1,5 @@
-import { collection, doc, getDoc, getDocs, setDoc } from "firebase/firestore";
-import { db, ADMIN_EMAILS } from "./config";
-import type { SiteSettingsItem, UserProfile } from "./types";
+import { supabase, ADMIN_EMAILS } from "./client";
+import type { SiteSettingsItem } from "./domainTypes";
 
 export const BUNDLED_BACKUP_CSV = `id;founder_name;founder_photo_url;founder_institution;founder_class;founder_address;founder_email;created_at;updated_at
 57a65aa0-0bf2-4536-9f1d-fac34be9b77e;Mohamad Osiullah;;Class 12 — NSS (NIST), Lainchaur;Class 12;Kathmandu, Nepal;mdasiullah195@gmail.com;2026-06-21 16:36:33.967594+00;2026-06-21 16:48:04.123207+00
@@ -24,7 +23,7 @@ id;user_id;full_name;email;avatar_url;is_blocked;created_at;updated_at;ssid
 5a783d62-417d-4820-9aa5-64a424930135;b4c91065-5204-4a77-abc0-1ddc33b27b06;Ranjit Sah;ranjitsah9818@gmail.com;;false;2026-03-28 07:33:03.160189+00;2026-12-17 04:39:59.994762+00;SS-000003
 7f2f6d79-43af-485c-af93-e8afebcaf2f6;d0daae18-b9e6-4bc8-9b25-6ebf5bcd59a9;SAJID Alam;mohamadosiullah839@gmail.com;;false;2026-03-28 08:01:11.733746+00;2026-12-17 04:39:59.994762+00;SS-000004
 4145e6ed-d8be-41e8-bd25-afb80f208e95;932ec04e-1dfe-483a-b152-83ddbcc2c85e;Farhan manrul haque;farhanhaque@2026gmail.com;;false;2026-03-28 08:25:25.239533+00;2026-12-17 04:39:59.994762+00;SS-000005
-acbbf330-4f87-4f82-8705-4892bfebd8b8;ec2a7c03-949d-4ab1-8cba-008e17e6b940;Remember Name;remembern428@gmail.com;;false;2026-03-29 12:46:27.222792+00;2026-12-17 04:39:59.994762+00;SS-000006
+acbpf330-4f87-4f82-8705-4892bfebd8b8;ec2a7c03-949d-4ab1-8cba-008e17e6b940;Remember Name;remembern428@gmail.com;;false;2026-03-29 12:46:27.222792+00;2026-12-17 04:39:59.994762+00;SS-000006
 4864507d-8ffe-4641-b931-bb3d0407cfcd;bc84a144-a27c-4475-97ad-2a13d3bd85aa;abc;abc@gmail.com;https://bzladgegpcllgvqmaclr.supabase.co/storage/v1/object/public/notes/avatars/bc84a144-a27c-4475-97ad-2a13d3bd85aa.jpeg;false;2026-03-29 16:29:46.139711+00;2026-12-17 04:39:59.994762+00;SS-000007
 afc08c78-65c9-4be0-9bb3-186a55f8dde4;10b92240-f6db-4533-8950-3a97df09d2b4;abcd;abcd@gmail.com;;false;2026-03-29 17:31:58.765785+00;2026-12-17 04:39:59.994762+00;SS-000008
 ae38bd9d-5427-42e6-9a5f-8c858cf7c0a7;7d44fcb1-23f6-4d7a-a740-51d9e085bfb9;Naushad Zehen;naushadzehen674@gmail.com;;false;2026-03-30 04:24:53.698755+00;2026-12-17 04:39:59.994762+00;SS-000009
@@ -81,7 +80,7 @@ type TableMode =
   | "chat_requests"
   | "chat_messages";
 
-interface ParsedBackup {
+export interface ParsedBackup {
   siteSettings: Partial<SiteSettingsItem> | null;
   rolesByUserId: Record<string, "admin" | "student">;
   profiles: Array<{
@@ -180,9 +179,6 @@ const normalizePgTimestamp = (ts?: string): string => {
   return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
 };
 
-/**
- * RFC-4180 semicolon-delimited CSV parser that supports quoted multiline fields.
- */
 function parseSemicolonRows(rawText: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -236,10 +232,19 @@ function parseSemicolonRows(rawText: string): string[][] {
 
 function detectHeaderMode(cols: string[]): TableMode | null {
   const joined = cols.map((c) => c.trim()).join(";");
-  if (joined === "id;founder_name;founder_photo_url;founder_institution;founder_class;founder_address;founder_email;created_at;updated_at") return "site_settings";
+  if (
+    joined ===
+    "id;founder_name;founder_photo_url;founder_institution;founder_class;founder_address;founder_email;created_at;updated_at"
+  )
+    return "site_settings";
   if (joined === "id;user_id;role") return "user_roles";
-  if (joined === "id;user_id;full_name;email;avatar_url;is_blocked;created_at;updated_at;ssid") return "profiles";
-  if (joined === "id;user_id;subject;chapter;title;description;file_url;file_name;is_approved;created_at;updated_at;view_count;download_count") return "notes";
+  if (joined === "id;user_id;full_name;email;avatar_url;is_blocked;created_at;updated_at;ssid")
+    return "profiles";
+  if (
+    joined ===
+    "id;user_id;subject;chapter;title;description;file_url;file_name;is_approved;created_at;updated_at;view_count;download_count"
+  )
+    return "notes";
   if (joined === "id;title;content;is_active;created_at;user_id") return "notices";
   if (joined === "id;user_id;rating;message;created_at") return "reviews";
   if (joined === "id;name;question;user_id;created_at") return "public_questions";
@@ -440,6 +445,7 @@ export interface BackupImportResult {
   chatRequestsImported: number;
   chatMessagesImported: number;
   siteSettingsUpdated: boolean;
+  skippedDueToFkCount: number;
 }
 
 const inferClassLevel = (description: string): string | undefined => {
@@ -448,161 +454,169 @@ const inferClassLevel = (description: string): string | undefined => {
   return undefined;
 };
 
-export async function importBackupCsvToFirestore(csvText = BUNDLED_BACKUP_CSV): Promise<BackupImportResult> {
+export async function importBackupCsvToSupabase(
+  csvText = BUNDLED_BACKUP_CSV
+): Promise<BackupImportResult> {
   const parsed = parseBackupCsv(csvText);
 
-  // Build user lookups from existing Firestore docs + parsed backup profiles
-  const existingSnap = await getDocs(collection(db, "users"));
-  const existingByEmail = new Map<string, { docId: string; data: UserProfile }>();
+  const { data: existingProfiles } = await supabase.from("profiles").select("*");
+  const existingByEmail = new Map<string, any>();
+  const existingUserIds = new Set<string>();
   const nameByUserId = new Map<string, string>();
-  const liveUidByOldUuid = new Map<string, string>();
+  const liveUidByEmailUid = new Map<string, string>();
 
-  existingSnap.forEach((d) => {
-    const data = d.data() as UserProfile;
-    const emailKey = (data.email || "").toLowerCase().trim();
-    if (emailKey) {
-      existingByEmail.set(emailKey, { docId: d.id, data });
+  if (Array.isArray(existingProfiles)) {
+    for (const p of existingProfiles) {
+      existingUserIds.add(p.user_id);
+      if (p.full_name) nameByUserId.set(p.user_id, p.full_name);
+      if (p.email) existingByEmail.set(p.email.toLowerCase().trim(), p);
     }
-    if (data.full_name) {
-      nameByUserId.set(d.id, data.full_name);
-      if (data.user_id) nameByUserId.set(data.user_id, data.full_name);
-    }
-  });
+  }
 
   for (const p of parsed.profiles) {
     nameByUserId.set(p.user_id, p.full_name);
-    const existing = existingByEmail.get(p.email.toLowerCase().trim());
-    if (existing) {
-      liveUidByOldUuid.set(p.user_id, existing.docId);
+    const matched = existingByEmail.get(p.email.toLowerCase().trim());
+    if (matched) {
+      liveUidByEmailUid.set(p.user_id, matched.user_id);
     }
   }
 
+  const resolveUid = (uid: string) => liveUidByEmailUid.get(uid) || uid;
+
   let profilesImported = 0;
   let profilesUpdated = 0;
+  let skippedDueToFkCount = 0;
 
   for (const p of parsed.profiles) {
-    const emailKey = p.email.toLowerCase().trim();
-    const existing = existingByEmail.get(emailKey);
-    const isHardcodedAdmin = ADMIN_EMAILS.some((e) => e.toLowerCase() === emailKey);
-    const backupRole = parsed.rolesByUserId[p.user_id] || "student";
-    const resolvedRole: "admin" | "student" =
-      isHardcodedAdmin || backupRole === "admin" || existing?.data.role === "admin"
-        ? "admin"
-        : "student";
+    const existing = existingByEmail.get(p.email.toLowerCase().trim());
+    const targetUid = existing?.user_id || p.user_id;
+    const { error } = await supabase.from("profiles").upsert(
+      {
+        user_id: targetUid,
+        email: p.email,
+        full_name: existing?.full_name || p.full_name,
+        avatar_url: existing?.avatar_url || p.avatar_url || null,
+        is_blocked: existing?.is_blocked ?? p.is_blocked,
+        ssid: existing?.ssid || p.ssid || null,
+        created_at: existing?.created_at || p.created_at,
+        updated_at: p.updated_at,
+      },
+      { onConflict: "user_id" }
+    );
 
-    const targetDocId = existing?.docId || p.user_id;
-    const payload: UserProfile = {
-      user_id: existing?.data.user_id || p.user_id,
-      ...(p.ssid || existing?.data.ssid ? { ssid: p.ssid || existing?.data.ssid } : {}),
-      email: p.email,
-      full_name: existing?.data.full_name || p.full_name,
-      role: resolvedRole,
-      avatar_url: existing?.data.avatar_url || p.avatar_url || null,
-      is_blocked: existing?.data.is_blocked ?? p.is_blocked,
-      phone: existing?.data.phone || "",
-      grade: existing?.data.grade || "",
-      favorite_subject: existing?.data.favorite_subject || "",
-      bio: existing?.data.bio || "",
-      created_at: existing?.data.created_at || p.created_at,
-      updated_at: p.updated_at,
-    };
+    if (error) {
+      skippedDueToFkCount += 1;
+      continue;
+    }
 
-    await setDoc(doc(db, "users", targetDocId), payload, { merge: true });
-    if (existing) profilesUpdated++;
-    else profilesImported++;
+    if (existing) profilesUpdated += 1;
+    else profilesImported += 1;
+
+    const isAdminEmail = ADMIN_EMAILS.some((e) => e.toLowerCase() === p.email.toLowerCase());
+    if (isAdminEmail || parsed.rolesByUserId[p.user_id] === "admin") {
+      await supabase
+        .from("user_roles")
+        .upsert({ user_id: targetUid, role: "admin" }, { onConflict: "user_id,role" });
+    }
   }
 
-  const resolveUid = (uid: string) => liveUidByOldUuid.get(uid) || uid;
-
-  // Notes
+  let notesImported = 0;
   for (const n of parsed.notes) {
-    const classLevel = inferClassLevel(n.description);
-    await setDoc(
-      doc(db, "notes", n.id),
+    const ownerUid = resolveUid(n.user_id);
+    if (!existingUserIds.has(ownerUid) && !existingByEmail.size) continue;
+    const { error } = await supabase.from("notes").upsert(
       {
-        user_id: resolveUid(n.user_id),
+        id: n.id,
+        user_id: ownerUid,
         uploader_name: nameByUserId.get(n.user_id) || "Mohamad Osiullah",
         subject: n.subject,
         chapter: n.chapter,
         title: n.title,
         description: n.description,
-        ...(classLevel ? { class_level: classLevel } : {}),
+        class_level: inferClassLevel(n.description) || "",
         file_url: n.file_url,
         file_name: n.file_name,
         is_approved: n.is_approved,
         created_at: n.created_at,
         updated_at: n.updated_at,
-        views_count: n.views_count,
-        downloads_count: n.downloads_count,
+        view_count: n.views_count,
+        download_count: n.downloads_count,
       },
-      { merge: true }
+      { onConflict: "id" }
     );
+    if (!error) notesImported += 1;
+    else skippedDueToFkCount += 1;
   }
 
-  // Notices
+  let noticesImported = 0;
   for (const notice of parsed.notices) {
-    await setDoc(
-      doc(db, "notices", notice.id),
+    const { error } = await supabase.from("notices").upsert(
       {
+        id: notice.id,
         title: notice.title,
         content: notice.content,
         is_active: notice.is_active,
         created_at: notice.created_at,
+        user_id: resolveUid(notice.user_id),
         created_by: nameByUserId.get(notice.user_id) || "Mohamad Osiullah",
       },
-      { merge: true }
+      { onConflict: "id" }
     );
+    if (!error) noticesImported += 1;
   }
 
-  // Reviews
+  let reviewsImported = 0;
   for (const rev of parsed.reviews) {
-    await setDoc(
-      doc(db, "reviews", rev.id),
+    const { error } = await supabase.from("reviews").upsert(
       {
+        id: rev.id,
         user_id: resolveUid(rev.user_id),
         reviewer_name: nameByUserId.get(rev.user_id) || "Student",
         rating: rev.rating,
         message: rev.message,
         created_at: rev.created_at,
       },
-      { merge: true }
+      { onConflict: "id" }
     );
+    if (!error) reviewsImported += 1;
   }
 
-  // Public Questions
+  let questionsImported = 0;
   for (const pq of parsed.publicQuestions) {
-    await setDoc(
-      doc(db, "public_questions", pq.id),
+    const { error } = await supabase.from("public_questions").upsert(
       {
-        user_id: resolveUid(pq.user_id),
-        author_name: pq.author_name,
+        id: pq.id,
+        name: pq.author_name || "Student",
         question: pq.question,
+        user_id: /^[0-9a-f-]{36}$/i.test(pq.user_id) ? resolveUid(pq.user_id) : null,
         created_at: pq.created_at,
       },
-      { merge: true }
+      { onConflict: "id" }
     );
+    if (!error) questionsImported += 1;
   }
 
-  // Public Answers
+  let answersImported = 0;
   for (const pa of parsed.publicAnswers) {
-    await setDoc(
-      doc(db, "public_answers", pa.id),
+    const { error } = await supabase.from("public_answers").upsert(
       {
+        id: pa.id,
         question_id: pa.question_id,
-        user_id: resolveUid(pa.user_id),
-        author_name: pa.author_name,
+        name: pa.author_name || "Student",
         answer: pa.answer,
+        user_id: /^[0-9a-f-]{36}$/i.test(pa.user_id) ? resolveUid(pa.user_id) : null,
         created_at: pa.created_at,
       },
-      { merge: true }
+      { onConflict: "id" }
     );
+    if (!error) answersImported += 1;
   }
 
-  // Contact Messages
+  let contactsImported = 0;
   for (const cm of parsed.contactMessages) {
-    await setDoc(
-      doc(db, "contact_messages", cm.id),
+    const { error } = await supabase.from("contact_messages").upsert(
       {
+        id: cm.id,
         name: cm.name,
         email: cm.email,
         subject: cm.subject,
@@ -610,15 +624,16 @@ export async function importBackupCsvToFirestore(csvText = BUNDLED_BACKUP_CSV): 
         is_read: cm.is_read,
         created_at: cm.created_at,
       },
-      { merge: true }
+      { onConflict: "id" }
     );
+    if (!error) contactsImported += 1;
   }
 
-  // User Warnings
+  let warningsImported = 0;
   for (const uw of parsed.userWarnings) {
-    await setDoc(
-      doc(db, "user_warnings", uw.id),
+    const { error } = await supabase.from("user_warnings").upsert(
       {
+        id: uw.id,
         user_id: resolveUid(uw.user_id),
         type: uw.type,
         message: uw.message,
@@ -626,81 +641,80 @@ export async function importBackupCsvToFirestore(csvText = BUNDLED_BACKUP_CSV): 
         created_at: uw.created_at,
         created_by: "Admin",
       },
-      { merge: true }
+      { onConflict: "id" }
     );
+    if (!error) warningsImported += 1;
   }
 
-  // Chat Requests
+  let chatRequestsImported = 0;
   for (const cr of parsed.chatRequests) {
-    await setDoc(
-      doc(db, "chat_requests", cr.id),
+    const { error } = await supabase.from("chat_requests").upsert(
       {
+        id: cr.id,
         sender_id: resolveUid(cr.sender_id),
         receiver_id: resolveUid(cr.receiver_id),
         status: cr.status,
         created_at: cr.created_at,
       },
-      { merge: true }
+      { onConflict: "id" }
     );
+    if (!error) chatRequestsImported += 1;
   }
 
-  // Chat Messages
+  let chatMessagesImported = 0;
   for (const msg of parsed.chatMessages) {
-    await setDoc(
-      doc(db, "chat_messages", msg.id),
+    const { error } = await supabase.from("chat_messages").upsert(
       {
+        id: msg.id,
         sender_id: resolveUid(msg.sender_id),
         receiver_id: resolveUid(msg.receiver_id),
         message: msg.message,
         is_flagged: msg.is_flagged,
         created_at: msg.created_at,
       },
-      { merge: true }
+      { onConflict: "id" }
     );
+    if (!error) chatMessagesImported += 1;
   }
 
   let siteSettingsUpdated = false;
   if (parsed.siteSettings) {
-    const settingsRef = doc(db, "site_settings", "global_settings");
-    const currentSnap = await getDoc(settingsRef);
-    const currentData = currentSnap.exists() ? (currentSnap.data() as Partial<SiteSettingsItem>) : {};
-    await setDoc(
-      settingsRef,
-      {
-        ...parsed.siteSettings,
-        founder_photo_url: currentData.founder_photo_url ?? parsed.siteSettings.founder_photo_url ?? null,
-      },
-      { merge: true }
-    );
-    siteSettingsUpdated = true;
+    const { data: existingSettings } = await supabase
+      .from("site_settings")
+      .select("id, founder_photo_url")
+      .limit(1)
+      .maybeSingle();
+
+    if (existingSettings?.id) {
+      await supabase
+        .from("site_settings")
+        .update({
+          founder_name: parsed.siteSettings.founder_name,
+          founder_institution: parsed.siteSettings.founder_institution,
+          founder_class: parsed.siteSettings.founder_class,
+          founder_address: parsed.siteSettings.founder_address,
+          founder_email: parsed.siteSettings.founder_email,
+          founder_photo_url:
+            existingSettings.founder_photo_url ?? parsed.siteSettings.founder_photo_url ?? null,
+        })
+        .eq("id", existingSettings.id);
+      siteSettingsUpdated = true;
+    }
   }
 
   return {
     profilesImported,
     profilesUpdated,
-    notesImported: parsed.notes.length,
-    noticesImported: parsed.notices.length,
-    reviewsImported: parsed.reviews.length,
-    questionsImported: parsed.publicQuestions.length,
-    answersImported: parsed.publicAnswers.length,
-    contactsImported: parsed.contactMessages.length,
-    warningsImported: parsed.userWarnings.length,
-    chatRequestsImported: parsed.chatRequests.length,
-    chatMessagesImported: parsed.chatMessages.length,
+    notesImported,
+    noticesImported,
+    reviewsImported,
+    questionsImported,
+    answersImported,
+    contactsImported,
+    warningsImported,
+    chatRequestsImported,
+    chatMessagesImported,
     siteSettingsUpdated,
+    skippedDueToFkCount,
   };
-}
-
-const BACKUP_SYNC_FLAG_KEY = "studyspark_backup_v2_synced";
-
-export async function autoImportBundledBackupIfNeeded(): Promise<BackupImportResult | null> {
-  if (typeof window !== "undefined" && window.localStorage.getItem(BACKUP_SYNC_FLAG_KEY) === "done") {
-    return null;
-  }
-
-  const result = await importBackupCsvToFirestore(BUNDLED_BACKUP_CSV);
-  if (typeof window !== "undefined") {
-    window.localStorage.setItem(BACKUP_SYNC_FLAG_KEY, "done");
-  }
-  return result;
 }

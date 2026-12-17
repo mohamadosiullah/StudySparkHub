@@ -3,8 +3,8 @@ import { useEffect, useState } from "react";
 import { Mail, MapPin, GraduationCap, Code } from "lucide-react";
 import logo from "@/assets/logo.jpeg";
 import founderPhoto from "@/assets/founder-photo.jpg";
-import { getSiteSettings } from "@/integrations/firebase/db";
-import type { SiteSettingsItem } from "@/integrations/firebase/types";
+import { getSiteSettings } from "@/integrations/supabase/db";
+import type { SiteSettingsItem } from "@/integrations/supabase/domainTypes";
 
 const Footer = () => {
   const [info, setInfo] = useState<SiteSettingsItem | null>(null);

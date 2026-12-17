@@ -16,7 +16,7 @@ import {
   getLeaderboardByCategory,
   type StudentMetrics,
 } from "@/utils/rewards";
-import type { AnnualAwardItem } from "@/integrations/firebase/types";
+import type { AnnualAwardItem } from "@/integrations/supabase/domainTypes";
 
 interface HomeLeaderboardSectionProps {
   metrics: StudentMetrics[];

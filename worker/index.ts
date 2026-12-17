@@ -1,20 +1,11 @@
 import { runAiTutorChat, runNoteAnalysis } from "./aiService";
+import { handleR2Request, jsonResponse, type R2WorkerEnv } from "./r2Service";
 
-interface Env {
+interface Env extends R2WorkerEnv {
   GEMINI_API_KEY?: string;
   ASSETS: {
     fetch(request: Request): Promise<Response>;
   };
-}
-
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store",
-    },
-  });
 }
 
 export default {
@@ -25,6 +16,9 @@ export default {
       return jsonResponse({
         ok: true,
         aiConfigured: Boolean(env.GEMINI_API_KEY),
+        r2Configured: Boolean(env.NOTES_BUCKET),
+        r2Bucket: "studyspark-notes",
+        supabaseConfigured: Boolean(env.SUPABASE_URL || env.SUPABASE_PUBLISHABLE_KEY),
       });
     }
 
@@ -56,6 +50,11 @@ export default {
         const status = Number(err?.status) || 500;
         return jsonResponse({ error: err?.message || "Note analysis failed." }, status);
       }
+    }
+
+    const r2Response = await handleR2Request(request, env);
+    if (r2Response) {
+      return r2Response;
     }
 
     return env.ASSETS.fetch(request);

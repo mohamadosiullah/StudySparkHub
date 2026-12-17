@@ -39,7 +39,8 @@ import {
   Download,
   Filter,
   RefreshCw,
-  Copy
+  Copy,
+  HardDrive
 } from "lucide-react";
 import {
   getAllUsers,
@@ -71,11 +72,11 @@ import {
   updateSiteSettings,
   searchApprovedNotes,
   cleanDummyNotes
-} from "@/integrations/firebase/db";
+} from "@/integrations/supabase/db";
 import {
-  importBackupCsvToFirestore,
+  importBackupCsvToSupabase,
   BUNDLED_BACKUP_CSV
-} from "@/integrations/firebase/backupImport";
+} from "@/integrations/supabase/backupImport";
 import logo from "@/assets/logo.jpeg";
 import { downloadNoteDocument } from "@/utils/fileUtils";
 import {
@@ -84,6 +85,7 @@ import {
   MAX_FOUNDER_PHOTO_BYTES,
 } from "@/utils/fileStorage";
 import { DocumentViewerModal } from "@/components/DocumentViewerModal";
+import { AdminStorageConsole } from "@/components/AdminStorageConsole";
 import {
   DEFAULT_POINTS_CONFIG,
   EDUCATION_CLASSES,
@@ -97,7 +99,7 @@ import {
   type NoticeItem,
   type AdminNotificationItem,
   type ChatMessageItem
-} from "@/integrations/firebase/types";
+} from "@/integrations/supabase/domainTypes";
 import { getNoteEffectiveAiStatus, normalizePointsConfig } from "@/utils/rewards";
 import {
   DashboardOverviewSkeleton,
@@ -115,6 +117,7 @@ type TabKey =
   | "dashboard"
   | "notes"
   | "upload"
+  | "r2-storage"
   | "questions"
   | "users"
   | "create-user"
@@ -378,7 +381,7 @@ const AdminDashboard = () => {
   const handleImportBackup = async (csvOverride?: string) => {
     setImportingBackup(true);
     try {
-      const result = await importBackupCsvToFirestore(csvOverride || BUNDLED_BACKUP_CSV);
+      const result = await importBackupCsvToSupabase(csvOverride || BUNDLED_BACKUP_CSV);
       const [u, n, nots, revs, msgs, s] = await Promise.all([
         getAllUsers(),
         getAllNotes(),
@@ -484,7 +487,7 @@ const AdminDashboard = () => {
       }
       setNoteToDelete(null);
 
-      // 2. Delete document from Firestore
+      // 2. Delete document from Supabase
       await deleteNote(targetId);
       toast({ title: "Note Deleted", description: `"${targetTitle}" has been permanently removed.` });
 
@@ -518,8 +521,26 @@ const AdminDashboard = () => {
     setSavingEditNote(true);
     try {
       let finalFileUrl = editNoteFileUrl.trim();
+      let extraFileFields: Partial<NoteItem> = {};
       if (editNoteFile) {
-        finalFileUrl = await uploadDocumentToStorage(editNoteFile, user?.uid || "admin");
+        const uploaded = await uploadDocumentToStorage(
+          editNoteFile,
+          user?.id || "admin",
+          undefined,
+          {
+            displayName: editNoteTitle.trim() || editNoteFile.name,
+            subject: editNoteSubject,
+            visibility: "public",
+          }
+        );
+        finalFileUrl = uploaded.fileUrl;
+        extraFileFields = {
+          file_id: uploaded.fileId,
+          storage_key: uploaded.storageKey,
+          file_name: editNoteFile.name,
+          file_size: editNoteFile.size,
+          visibility: "public",
+        };
       }
       await updateNote(editingNote.id, {
         title: editNoteTitle.trim(),
@@ -527,7 +548,8 @@ const AdminDashboard = () => {
         class_level: editNoteClass,
         chapter: editNoteChapter.trim(),
         description: editNoteDesc.trim(),
-        file_url: finalFileUrl
+        file_url: finalFileUrl,
+        ...extraFileFields,
       });
       toast({ title: "Note updated successfully!" });
       setEditingNote(null);
@@ -681,26 +703,52 @@ const AdminDashboard = () => {
     setUploadingNote(true);
     try {
       let fileUrl = uploadFileUrl.trim();
+      let fileId: string | undefined;
+      let storageKey: string | undefined;
       const fileName = uploadFile ? uploadFile.name : "Curated_Document.pdf";
 
       if (uploadFile) {
-        fileUrl = await uploadDocumentToStorage(uploadFile, user?.uid || "admin");
+        const uploaded = await uploadDocumentToStorage(
+          uploadFile,
+          user?.id || "admin",
+          undefined,
+          {
+            displayName: uploadTitle.trim() || uploadFile.name,
+            subject: finalSub,
+            category: "Notes",
+            folderName: "Admin Curated",
+            description: uploadDesc.trim(),
+            visibility: "public",
+          }
+        );
+        fileUrl = uploaded.fileUrl;
+        fileId = uploaded.fileId;
+        storageKey = uploaded.storageKey;
       }
 
       const finalClass = uploadClass === "Other Higher Education" && customUploadClass.trim() ? customUploadClass.trim() : uploadClass;
-      const uploaderDisplayName = profile?.full_name || user?.displayName || user?.email?.split("@")[0] || "Mohammad Osiullah (Admin)";
+      const uploaderDisplayName =
+        profile?.full_name ||
+        (typeof user?.user_metadata?.full_name === "string" ? user.user_metadata.full_name : "") ||
+        user?.email?.split("@")[0] ||
+        "Mohammad Osiullah (Admin)";
 
       await addNote({
-        user_id: user?.uid || "admin",
+        user_id: user?.id || "admin",
         subject: finalSub,
         class_level: finalClass,
         chapter: uploadChapter.trim() || "General",
         title: uploadTitle.trim(),
         description: uploadDesc.trim(),
         file_url: fileUrl,
+        ...(fileId ? { file_id: fileId } : {}),
+        ...(storageKey ? { storage_key: storageKey } : {}),
+        visibility: "public",
         file_name: fileName,
+        ...(uploadFile ? { file_size: uploadFile.size } : {}),
         uploader_name: uploaderDisplayName,
         is_approved: true,
+        ai_status: "Approved",
         created_at: new Date().toISOString()
       });
 
@@ -751,7 +799,7 @@ const AdminDashboard = () => {
     setAddingQ(true);
     try {
       await addImportantQuestion({
-        user_id: user?.uid || "admin",
+        user_id: user?.id || "admin",
         subject: qSubject,
         chapter: qChapter.trim() || "General",
         class: qClass.trim() || "11",
@@ -866,7 +914,7 @@ const AdminDashboard = () => {
   const loadChatWith = async (targetUser: UserProfile) => {
     setSelectedChatUser(targetUser);
     if (user) {
-      const msgs = await getChatMessagesBetween(user.uid, targetUser.user_id || targetUser.id || "");
+      const msgs = await getChatMessagesBetween(user.id, targetUser.user_id || targetUser.id || "");
       setChatMessages(msgs);
     }
   };
@@ -876,13 +924,13 @@ const AdminDashboard = () => {
     if (!user || !selectedChatUser || !chatInput.trim()) return;
     const receiverId = selectedChatUser.user_id || selectedChatUser.id || "";
     await sendChatMessageDb({
-      sender_id: user.uid,
+      sender_id: user.id,
       receiver_id: receiverId,
       message: chatInput.trim(),
       created_at: new Date().toISOString()
     });
     setChatInput("");
-    const msgs = await getChatMessagesBetween(user.uid, receiverId);
+    const msgs = await getChatMessagesBetween(user.id, receiverId);
     setChatMessages(msgs);
   };
 
@@ -1307,6 +1355,22 @@ const AdminDashboard = () => {
 
               <button
                 onClick={() => {
+                  setActiveTab("r2-storage");
+                  setMobileSidebarOpen(false);
+                }}
+                className={`flex w-full items-center ${sidebarOpen ? "justify-start px-3" : "md:justify-center md:px-2"} gap-2.5 rounded-xl py-2.5 font-semibold transition-all cursor-pointer ${
+                  activeTab === "r2-storage"
+                    ? "gradient-spark text-spark-foreground shadow-xs"
+                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                }`}
+                title="Cloudflare R2 Storage Console"
+              >
+                <HardDrive className="h-4 w-4 shrink-0" />
+                <span className={`${!sidebarOpen ? "md:hidden" : "inline"}`}>R2 Storage Console</span>
+              </button>
+
+              <button
+                onClick={() => {
                   setActiveTab("questions");
                   setMobileSidebarOpen(false);
                 }}
@@ -1483,7 +1547,7 @@ const AdminDashboard = () => {
 
           <div className={`pt-4 border-t border-border text-[11px] text-muted-foreground px-2 space-y-1 ${!sidebarOpen ? "md:hidden" : "block"}`}>
             <p className="truncate">Admin: <strong>{user?.email}</strong></p>
-            <span className="inline-block text-green-600 font-semibold">● Firebase Cloud Synced</span>
+            <span className="inline-block text-green-600 font-semibold">● Supabase + R2 Synced</span>
           </div>
         </aside>
 
@@ -1504,7 +1568,7 @@ const AdminDashboard = () => {
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border pb-4">
                       <div>
                         <h1 className="font-heading text-2xl font-bold text-foreground">Admin Control Dashboard</h1>
-                        <p className="text-xs text-muted-foreground">StudySpark System & Real-Time Firebase Database Status</p>
+                        <p className="text-xs text-muted-foreground">StudySpark Supabase &amp; Cloudflare R2 Platform Control</p>
                       </div>
                     </div>
                     <DashboardOverviewSkeleton />
@@ -1514,7 +1578,7 @@ const AdminDashboard = () => {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border pb-4">
                 <div>
                   <h1 className="font-heading text-2xl font-bold text-foreground">Admin Control Dashboard</h1>
-                  <p className="text-xs text-muted-foreground">StudySpark System & Real-Time Firebase Database Status</p>
+                  <p className="text-xs text-muted-foreground">StudySpark Supabase &amp; Cloudflare R2 Platform Control</p>
                 </div>
                 <div className="flex gap-2">
                   <Button size="sm" onClick={() => setActiveTab("upload")} className="gradient-spark text-spark-foreground border-0 text-xs gap-1.5">
@@ -2246,7 +2310,7 @@ const AdminDashboard = () => {
                       Database Users & Backup Import ({users.length})
                     </h2>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Manage Firebase student/admin accounts or import your backup profiles, roles, and site settings.
+                      Manage Supabase student/admin accounts or import your backup profiles, roles, and site settings into PostgreSQL.
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -2693,7 +2757,7 @@ const AdminDashboard = () => {
 
                       <div className="flex-1 p-4 overflow-y-auto space-y-2">
                         {chatMessages.map((m) => {
-                          const isMe = m.sender_id === user?.uid;
+                          const isMe = m.sender_id === user?.id;
                           return (
                             <div key={m.id} className={`flex ${isMe ? "justify-end" : "justify-start"}`}>
                               <div className={`max-w-[75%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed ${
@@ -2757,6 +2821,9 @@ const AdminDashboard = () => {
               )}
             </div>
           )}
+
+          {/* Tab: Cloudflare R2 Storage Console */}
+          {activeTab === "r2-storage" && <AdminStorageConsole />}
 
           {/* Tab: Site, Copyright, Points & Founder Settings */}
           {activeTab === "settings" && (
@@ -2949,7 +3016,11 @@ const AdminDashboard = () => {
                         <div className="min-w-0 flex-1 text-xs">
                           <p className="font-semibold text-foreground">Current Founder Photo</p>
                           <p className="text-[11px] text-muted-foreground truncate">
-                            {founderPhotoFile ? `Pending replacement: ${founderPhotoFile.name} (${(founderPhotoFile.size / (1024 * 1024)).toFixed(2)} MB)` : "Saved in Firebase Storage"}
+                            {founderPhotoFile
+                              ? `Pending replacement: ${founderPhotoFile.name} (${(founderPhotoFile.size / (1024 * 1024)).toFixed(2)} MB)`
+                              : founderPhotoUrl.startsWith("data:")
+                              ? "Optimized & saved in site settings"
+                              : "Saved in Supabase / Cloudflare R2"}
                           </p>
                         </div>
                       </div>

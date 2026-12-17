@@ -8,8 +8,8 @@ import {
   getApprovedQuestions,
   addImportantQuestion,
   addAdminNotification
-} from "@/integrations/firebase/db";
-import type { ImportantQuestionItem } from "@/integrations/firebase/types";
+} from "@/integrations/supabase/db";
+import type { ImportantQuestionItem } from "@/integrations/supabase/domainTypes";
 
 const SUBJECTS = [
   "Physics",
@@ -84,7 +84,7 @@ const ImportantQuestions = () => {
     try {
       const isAutoApproved = isAdmin;
       await addImportantQuestion({
-        user_id: user.uid,
+        user_id: user.id,
         subject: formSubject,
         class: formClass,
         chapter: formChapter,
@@ -99,7 +99,7 @@ const ImportantQuestions = () => {
         type: "question",
         message: `New important question posted for ${formSubject}: "${formQuestion.substring(0, 40)}..."`,
         user_name: profile?.full_name || user.email || "Student",
-        user_id: user.uid
+        user_id: user.id
       });
 
       toast({
@@ -131,7 +131,7 @@ const ImportantQuestions = () => {
           name="description"
           content="Master high-yield examination questions, derivations, and model answers curated by top students and educators on StudySpark."
         />
-        <link rel="canonical" href="https://studysparknote.lovable.app/important-questions" />
+        <link rel="canonical" href="https://studyspark.mohamadosiullah.com.np/important-questions" />
       </Helmet>
 
       <div className="min-h-screen py-10">
@@ -264,7 +264,7 @@ const ImportantQuestions = () => {
           {/* Questions Accordion List */}
           {loadingList ? (
             <div className="py-20 text-center text-muted-foreground text-sm">
-              Loading questions from Firebase store...
+              Loading questions...
             </div>
           ) : filtered.length === 0 ? (
             <div className="py-16 text-center rounded-2xl border border-dashed border-border p-8 bg-card/40">

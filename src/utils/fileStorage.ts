@@ -1,7 +1,5 @@
-import { storage, app } from "@/integrations/firebase/config";
-import { ref, uploadBytesResumable, getDownloadURL, getStorage } from "firebase/storage";
+import { uploadFileToR2 } from "@/utils/r2Storage";
 
-// Open local IndexedDB store for document caching and offline resilience
 const DB_NAME = "StudySparkDocumentStore";
 const DB_VERSION = 1;
 const STORE_NAME = "documents";
@@ -24,7 +22,11 @@ function openDocDB(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveLocalDocument(id: string, file: File | Blob, metadata?: Record<string, any>): Promise<string> {
+export async function saveLocalDocument(
+  id: string,
+  file: File | Blob,
+  metadata?: Record<string, unknown>
+): Promise<string> {
   try {
     const db = await openDocDB();
     return new Promise((resolve, reject) => {
@@ -37,7 +39,7 @@ export async function saveLocalDocument(id: string, file: File | Blob, metadata?
         type: file.type || "application/pdf",
         size: file.size,
         updatedAt: Date.now(),
-        ...metadata
+        ...metadata,
       };
       const req = store.put(record);
       req.onsuccess = () => resolve(`local-db://${id}`);
@@ -73,105 +75,137 @@ export async function getLocalDocument(id: string): Promise<Blob | null> {
 }
 
 /**
- * Upload a document file to Firebase Cloud Storage with bucket fallback & progress tracking
+ * Upload a note document to Cloudflare R2 (`studyspark-notes` via `/api/files/upload`)
  */
 export async function uploadDocumentToStorage(
   file: File,
-  userId: string,
-  onProgress?: (percent: number, message: string) => void
-): Promise<string> {
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-  const storagePath = `notes/${userId || "community"}/${Date.now()}_${safeName}`;
-  const contentType = file.type || "application/pdf";
-
-  // Bucket candidates to try
-  const storageInstances = [
-    storage, // Default from config
-    getStorage(app, "gs://studyspark-7c33b.firebasestorage.app"),
-    getStorage(app, "gs://studyspark-7c33b.appspot.com")
-  ];
-
-  let lastError: any = null;
-
-  for (let i = 0; i < storageInstances.length; i++) {
-    const inst = storageInstances[i];
-    try {
-      if (onProgress) {
-        onProgress(25 + i * 10, i === 0 ? "Uploading document to Cloud Storage..." : "Connecting to backup storage...");
-      }
-
-      const storageRef = ref(inst, storagePath);
-      const uploadTask = uploadBytesResumable(storageRef, file, {
-        contentType,
-        customMetadata: {
-          uploadedBy: userId,
-          originalName: file.name
-        }
-      });
-
-      const uploadPromise = new Promise<string>((resolve, reject) => {
-        uploadTask.on(
-          "state_changed",
-          (snapshot) => {
-            if (snapshot.totalBytes > 0) {
-              const p = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 60) + 25;
-              if (onProgress) {
-                onProgress(
-                  Math.min(p, 88),
-                  `Uploading (${Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)}%)...`
-                );
-              }
-            }
-          },
-          (error) => reject(error),
-          async () => {
-            try {
-              const url = await getDownloadURL(uploadTask.snapshot.ref);
-              resolve(url);
-            } catch (urlErr) {
-              reject(urlErr);
-            }
-          }
-        );
-      });
-
-      // 18s timeout per instance
-      const timeoutPromise = new Promise<string>((_, reject) =>
-        setTimeout(() => reject(new Error("Storage upload timed out")), 18000)
-      );
-
-      const downloadUrl = await Promise.race([uploadPromise, timeoutPromise]);
-      if (downloadUrl) {
-        return downloadUrl;
-      }
-    } catch (err: any) {
-      console.info(`Storage bucket attempt ${i + 1} notice:`, err.message || err);
-      lastError = err;
+  _userId: string,
+  onProgress?: (percent: number, message: string) => void,
+  options?: {
+    displayName?: string;
+    subject?: string;
+    category?: string;
+    folderName?: string;
+    description?: string;
+    visibility?: "private" | "public";
+  }
+): Promise<{
+  fileUrl: string;
+  fileId: string;
+  storageKey: string;
+}> {
+  onProgress?.(10, "Uploading document securely to Cloudflare R2...");
+  const result = await uploadFileToR2(
+    file,
+    {
+      displayName: options?.displayName || file.name,
+      subject: options?.subject || "General",
+      category: options?.category || "Notes",
+      folderName: options?.folderName || "Root",
+      description: options?.description || "",
+      visibility: options?.visibility || "public",
+    },
+    (pct) => {
+      onProgress?.(pct, `Uploading to Cloudflare R2 (${pct}%)...`);
     }
-  }
+  );
 
-  // Fallback: If cloud upload failed but file is reasonably sized for Firestore (< 600KB)
-  if (file.size <= 650 * 1024) {
-    if (onProgress) onProgress(85, "Optimizing document for fast access...");
-    const dataUri = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = (e) => reject(e);
-      reader.readAsDataURL(file);
-    });
-    return dataUri;
-  }
-
-  // For larger files when storage is unreachable, store in IndexedDB and generate local key
-  const localDocId = `doc_${userId}_${Date.now()}`;
-  await saveLocalDocument(localDocId, file);
-  return `local-db://${localDocId}`;
+  return {
+    fileUrl: result.contentUrl,
+    fileId: result.file.id,
+    storageKey: result.file.storage_key,
+  };
 }
 
-export const MAX_FOUNDER_PHOTO_BYTES = 200 * 1024 * 1024; // 200 MB
+export const MAX_FOUNDER_PHOTO_BYTES = 200 * 1024 * 1024;
+const MAX_IMAGE_DATA_URL_BYTES = 350 * 1024;
+
+function readFileAsDataUrl(file: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Failed to read image file."));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function compressImageToDataUrl(
+  file: File,
+  options?: { maxDimension?: number; maxBytes?: number }
+): Promise<string> {
+  const maxBytes = options?.maxBytes ?? MAX_IMAGE_DATA_URL_BYTES;
+
+  if (
+    file.size <= Math.floor(maxBytes * 0.7) &&
+    /^image\/(jpeg|jpg|png|webp|gif)$/i.test(file.type)
+  ) {
+    return readFileAsDataUrl(file);
+  }
+
+  if (typeof document === "undefined" || typeof URL === "undefined" || typeof Image === "undefined") {
+    if (file.size <= maxBytes) return readFileAsDataUrl(file);
+    throw new Error("Image compression requires a browser canvas environment.");
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not decode image format in browser."));
+      el.src = objectUrl;
+    });
+
+    const naturalW = img.naturalWidth || img.width || 800;
+    const naturalH = img.naturalHeight || img.height || 800;
+    const startDim = options?.maxDimension ?? 1024;
+    const dimensions = [startDim, 800, 600, 440, 320].filter(
+      (d, idx, arr) => d <= Math.max(naturalW, naturalH, 320) || idx === arr.length - 1
+    );
+    const uniqueDims = Array.from(new Set(dimensions));
+    const qualities = [0.85, 0.74, 0.62, 0.5];
+
+    let smallestCandidate = "";
+
+    for (const maxDim of uniqueDims) {
+      const scale = Math.min(1, maxDim / Math.max(naturalW, naturalH));
+      const targetW = Math.max(1, Math.round(naturalW * scale));
+      const targetH = Math.max(1, Math.round(naturalH * scale));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) continue;
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+
+      for (const quality of qualities) {
+        const candidate = canvas.toDataURL("image/jpeg", quality);
+        if (!smallestCandidate || candidate.length < smallestCandidate.length) {
+          smallestCandidate = candidate;
+        }
+        if (candidate.length <= maxBytes) {
+          return candidate;
+        }
+      }
+    }
+
+    if (smallestCandidate && smallestCandidate.length <= 650 * 1024) {
+      return smallestCandidate;
+    }
+
+    throw new Error("Image remains too large after optimization.");
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 /**
- * Resumable founder photo upload supporting files up to 200 MB with live progress feedback
+ * Upload an image (founder photo, avatar, or chat attachment) to Cloudflare R2 first,
+ * falling back to optimized inline Data URL if running outside Workers without R2 bound.
  */
 export async function uploadFounderPhotoToStorage(
   file: File,
@@ -181,7 +215,7 @@ export async function uploadFounderPhotoToStorage(
     throw new Error("Please select an image file to upload.");
   }
   if (!file.type.startsWith("image/") && !/\.(jpg|jpeg|png|webp|gif|bmp|heic|avif)$/i.test(file.name)) {
-    throw new Error("Unsupported file format. Please choose a JPG, PNG, WebP, or other image file.");
+    throw new Error("Unsupported file format. Please choose a JPG, PNG, WebP, or GIF file.");
   }
   if (file.size > MAX_FOUNDER_PHOTO_BYTES) {
     throw new Error("Founder photo exceeds the 200 MB maximum upload limit.");
@@ -190,94 +224,53 @@ export async function uploadFounderPhotoToStorage(
     throw new Error("Selected image file appears to be empty.");
   }
 
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-  const storagePath = `site/founder_${Date.now()}_${safeName}`;
-  const storageInstances = [
-    storage,
-    getStorage(app, "gs://studyspark-7c33b.firebasestorage.app"),
-    getStorage(app, "gs://studyspark-7c33b.appspot.com"),
-  ];
+  const optimizedUrl = await compressImageToDataUrl(file, {
+    maxDimension: 1024,
+    maxBytes: MAX_IMAGE_DATA_URL_BYTES,
+  });
 
-  let lastError: unknown = null;
-
-  for (let i = 0; i < storageInstances.length; i++) {
-    const inst = storageInstances[i];
-    try {
-      onProgress?.(2, i === 0 ? "Starting founder photo upload..." : "Switching to backup Cloud Storage...");
-      const storageRef = ref(inst, storagePath);
-      const task = uploadBytesResumable(storageRef, file, {
-        contentType: file.type || "image/jpeg",
-        customMetadata: {
-          purpose: "founder_photo",
-          originalName: file.name,
-        },
-      });
-
-      const downloadUrl = await new Promise<string>((resolve, reject) => {
-        let lastBytes = -1;
-        let stallTimer: ReturnType<typeof setTimeout> | null = null;
-
-        const resetStallTimer = () => {
-          if (stallTimer) clearTimeout(stallTimer);
-          stallTimer = setTimeout(() => {
-            task.cancel();
-            reject(new Error("Upload stalled due to slow or interrupted network connection."));
-          }, 90000);
-        };
-
-        resetStallTimer();
-
-        task.on(
-          "state_changed",
-          (snapshot) => {
-            if (snapshot.bytesTransferred !== lastBytes) {
-              lastBytes = snapshot.bytesTransferred;
-              resetStallTimer();
-            }
-            if (snapshot.totalBytes > 0) {
-              const pct = Math.max(2, Math.min(99, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)));
-              const transferredMb = (snapshot.bytesTransferred / (1024 * 1024)).toFixed(1);
-              const totalMb = (snapshot.totalBytes / (1024 * 1024)).toFixed(1);
-              onProgress?.(pct, `Uploading founder photo: ${pct}% (${transferredMb} / ${totalMb} MB)`);
-            }
-          },
-          (err) => {
-            if (stallTimer) clearTimeout(stallTimer);
-            reject(err);
-          },
-          async () => {
-            if (stallTimer) clearTimeout(stallTimer);
-            try {
-              const url = await getDownloadURL(task.snapshot.ref);
-              onProgress?.(100, "Founder photo uploaded successfully!");
-              resolve(url);
-            } catch (urlErr) {
-              reject(urlErr);
-            }
-          }
-        );
-      });
-
-      if (downloadUrl) {
-        return downloadUrl;
-      }
-    } catch (err) {
-      lastError = err;
-    }
+  // Best-effort archival copy in Cloudflare R2 (does not block display if outside Workers)
+  try {
+    onProgress?.(55, "Backing up photo to Cloudflare R2...");
+    await uploadFileToR2(
+      file,
+      {
+        displayName: file.name,
+        subject: "Site Assets",
+        category: "Founder Photo",
+        folderName: "Site",
+        visibility: "public",
+      },
+      (pct) => onProgress?.(Math.max(55, pct), `Archiving photo: ${pct}%`)
+    );
+  } catch {
+    // Non-fatal outside Worker environment
   }
 
-  // Only allow tiny inline data URL fallback (< 400 KB) so Firestore document size (< 1 MB) never overflows
-  if (file.size <= 400 * 1024) {
-    onProgress?.(95, "Saving optimized photo preview...");
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(new Error("Failed to read founder photo."));
-      reader.readAsDataURL(file);
-    });
-  }
-
-  const reason = lastError instanceof Error ? lastError.message : "Firebase Storage rejected the upload.";
-  throw new Error(`Could not upload founder photo (${(file.size / (1024 * 1024)).toFixed(1)} MB): ${reason}`);
+  onProgress?.(100, "Founder photo ready!");
+  return optimizedUrl;
 }
 
+export async function uploadImageAsset(
+  file: File,
+  category: "Avatar" | "Chat Image"
+): Promise<string> {
+  const optimizedUrl = await compressImageToDataUrl(file, {
+    maxDimension: category === "Avatar" ? 512 : 1024,
+    maxBytes: MAX_IMAGE_DATA_URL_BYTES,
+  });
+
+  try {
+    await uploadFileToR2(file, {
+      displayName: file.name,
+      subject: "User Assets",
+      category,
+      folderName: category === "Avatar" ? "Avatars" : "Chat",
+      visibility: "public",
+    });
+  } catch {
+    // Fallback to optimized inline image URL when offline/outside Worker
+  }
+
+  return optimizedUrl;
+}

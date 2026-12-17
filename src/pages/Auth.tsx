@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { Helmet } from "react-helmet-async";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth, PENDING_REFERRAL_KEY } from "@/hooks/useAuth";
-import { addAdminNotification } from "@/integrations/firebase/db";
+import { addAdminNotification } from "@/integrations/supabase/db";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -74,7 +74,13 @@ const Auth = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { toast } = useToast();
-  const { signInWithEmail, signUpWithEmail, signInWithGoogle, sendPasswordReset } = useAuth();
+  const { user, loading: authLoading, signInWithEmail, signUpWithEmail, signInWithGoogle, sendPasswordReset } = useAuth();
+
+  useEffect(() => {
+    if (!authLoading && user && !window.location.hash.includes("type=recovery")) {
+      navigate("/dashboard", { replace: true });
+    }
+  }, [authLoading, user, navigate]);
 
   useEffect(() => {
     const refParam = searchParams.get("ref")?.trim();
@@ -169,12 +175,10 @@ const Auth = () => {
     } catch (error: any) {
       console.error("Auth error:", error);
       let msg = error.message || "An error occurred during authentication.";
-      if (error.code === "auth/invalid-credential" || error.code === "auth/wrong-password" || error.code === "auth/user-not-found") {
+      if (/invalid login credentials/i.test(msg)) {
         msg = "Invalid email or password. Please verify your credentials.";
-      } else if (error.code === "auth/email-already-in-use") {
+      } else if (/already registered|already exists/i.test(msg)) {
         msg = "An account with this email already exists. Please log in.";
-      } else if (error.code === "auth/weak-password") {
-        msg = "The password is too weak. Please use at least 6 characters.";
       }
       toast({ variant: "destructive", title: mode === "login" ? "Login Failed" : "Signup Failed", description: msg });
     } finally {
@@ -251,8 +255,6 @@ const Auth = () => {
   const handleGoogleSignIn = async () => {
     try {
       await signInWithGoogle(referralCode.trim() || undefined);
-      toast({ title: "Google Sign-In Successful!" });
-      navigate("/dashboard");
     } catch (error: any) {
       console.error("Google sign-in error:", error);
       toast({ variant: "destructive", title: "Google Sign-In Failed", description: error.message || "Could not complete sign in." });

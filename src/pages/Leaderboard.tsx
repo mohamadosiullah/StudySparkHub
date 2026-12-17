@@ -24,7 +24,7 @@ import { useToast } from "@/hooks/use-toast";
 import {
   getLeaderboardDataset,
   upsertAnnualAward,
-} from "@/integrations/firebase/db";
+} from "@/integrations/supabase/db";
 import {
   computeAnnualAwardWinner,
   computeStudentMetrics,
@@ -94,6 +94,7 @@ const Leaderboard = () => {
       notes: data.notes,
       transactions: data.transactions,
       referrals: data.referrals,
+      pointsConfig: data.pointsConfig,
     });
   }, [data]);
 

@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import type { NoteItem } from "@/integrations/firebase/types";
+import type { NoteItem } from "@/integrations/supabase/domainTypes";
 
 export interface ExtractedDocumentData {
   extractedText: string;

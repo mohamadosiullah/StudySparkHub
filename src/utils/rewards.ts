@@ -7,7 +7,7 @@ import {
   type PointsConfig,
   type ReferralRecordItem,
   type UserProfile,
-} from "@/integrations/firebase/types";
+} from "@/integrations/supabase/domainTypes";
 
 export type LeaderboardCategory =
   | "monthly"
@@ -123,11 +123,13 @@ export function computeStudentMetrics(params: {
   notes: NoteItem[];
   transactions: PointTransactionItem[];
   referrals: ReferralRecordItem[];
+  pointsConfig?: Partial<PointsConfig> | null;
   now?: Date;
 }): StudentMetrics[] {
-  const { users, notes, transactions, referrals, now = new Date() } = params;
+  const { users, notes, transactions, referrals, pointsConfig, now = new Date() } = params;
   const currentMonth = getMonthKey(now);
   const currentYear = getYearNumber(now);
+  const cfg = normalizePointsConfig(pointsConfig);
 
   // Build canonical user map & alias resolver (doc.id + doc.user_id -> canonical key)
   const metricsMap = new Map<string, StudentMetrics>();
@@ -217,30 +219,110 @@ export function computeStudentMetrics(params: {
     }
   }
 
-  // Aggregate immutable point transactions
-  for (const tx of transactions) {
-    const uid = resolveId(tx.user_id);
-    const entry = metricsMap.get(uid);
-    if (!entry) continue;
+  // Aggregate immutable point transactions; if ledger is empty/unavailable yet, synthesize baseline points from verified users/notes/referrals
+  if (transactions.length > 0) {
+    for (const tx of transactions) {
+      const uid = resolveId(tx.user_id);
+      const entry = metricsMap.get(uid);
+      if (!entry) continue;
 
-    const pts = Number(tx.points || 0) || 0;
-    if (pts <= 0) continue;
+      const pts = Number(tx.points || 0) || 0;
+      if (pts <= 0) continue;
 
-    entry.total_points += pts;
-    const txMonth = getIsoMonthKey(tx.created_at);
-    const txYear = getIsoYear(tx.created_at);
+      entry.total_points += pts;
+      const txMonth = getIsoMonthKey(tx.created_at);
+      const txYear = getIsoYear(tx.created_at);
 
-    if (txMonth === currentMonth) {
-      entry.monthly_points += pts;
-      if (tx.action_type === "note_download") {
-        entry.monthly_downloads_points += pts;
+      if (txMonth === currentMonth) {
+        entry.monthly_points += pts;
+        if (tx.action_type === "note_download") {
+          entry.monthly_downloads_points += pts;
+        }
+      }
+      if (txYear === currentYear) {
+        entry.yearly_points += pts;
+      }
+      if (tx.action_type === "referral") {
+        entry.referral_points_earned += pts;
       }
     }
-    if (txYear === currentYear) {
-      entry.yearly_points += pts;
+  } else {
+    // Baseline registration points per active student
+    for (const entry of metricsMap.values()) {
+      const regPts = cfg.registration_points;
+      if (regPts > 0) {
+        entry.total_points += regPts;
+        if (getIsoMonthKey(entry.created_at) === currentMonth) {
+          entry.monthly_points += regPts;
+        }
+        if (getIsoYear(entry.created_at) === currentYear) {
+          entry.yearly_points += regPts;
+        }
+      }
     }
-    if (tx.action_type === "referral") {
-      entry.referral_points_earned += pts;
+
+    // Approved notes upload & download points
+    for (const note of notes) {
+      const uid = resolveId(note.user_id);
+      const entry = metricsMap.get(uid);
+      if (!entry) continue;
+
+      const isApproved = note.is_approved === true || note.ai_status === "Approved";
+      if (!isApproved) continue;
+
+      const noteMonth = getIsoMonthKey(note.created_at);
+      const noteYear = getIsoYear(note.created_at);
+      const uploadPts = cfg.note_upload_points;
+      const dlCount = Number(note.downloads_count || 0) || 0;
+      const dlPts = dlCount * cfg.note_download_points;
+
+      if (uploadPts > 0) {
+        entry.total_points += uploadPts;
+        if (noteMonth === currentMonth) {
+          entry.monthly_points += uploadPts;
+        }
+        if (noteYear === currentYear) {
+          entry.yearly_points += uploadPts;
+        }
+      }
+
+      if (dlPts > 0) {
+        entry.total_points += dlPts;
+        if (noteMonth === currentMonth) {
+          entry.monthly_points += dlPts;
+          entry.monthly_downloads_points += dlPts;
+        }
+        if (noteYear === currentYear) {
+          entry.yearly_points += dlPts;
+        }
+      }
+    }
+
+    // Referral points
+    const countedReferralKeys = new Set<string>();
+    for (const ref of referrals) {
+      const referrerId = resolveId(ref.referrer_id);
+      const referredId = resolveId(ref.referred_id);
+      if (!referrerId || !referredId || referrerId === referredId) continue;
+
+      const dedupeKey = `${referrerId}:${referredId}`;
+      if (countedReferralKeys.has(dedupeKey)) continue;
+      countedReferralKeys.add(dedupeKey);
+
+      const entry = metricsMap.get(referrerId);
+      if (!entry) continue;
+
+      const refPts = Number(ref.points_awarded || cfg.referral_points) || 0;
+      if (refPts <= 0) continue;
+
+      entry.total_points += refPts;
+      entry.referral_points_earned += refPts;
+      if (getIsoMonthKey(ref.created_at) === currentMonth) {
+        entry.monthly_points += refPts;
+      }
+      if (getIsoYear(ref.created_at) === currentYear) {
+        entry.yearly_points += refPts;
+      }
     }
   }
 

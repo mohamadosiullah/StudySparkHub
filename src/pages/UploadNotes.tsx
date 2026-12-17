@@ -25,8 +25,8 @@ import {
   addAdminNotification,
   awardNoteApprovedPoints,
   getNotesForDuplicateCheck,
-} from "@/integrations/firebase/db";
-import { EDUCATION_CLASSES, type NoteAiStatus } from "@/integrations/firebase/types";
+} from "@/integrations/supabase/db";
+import { EDUCATION_CLASSES, type NoteAiStatus } from "@/integrations/supabase/domainTypes";
 import { motion, AnimatePresence } from "framer-motion";
 import { uploadDocumentToStorage } from "@/utils/fileStorage";
 import {
@@ -76,6 +76,9 @@ const UploadNotes = () => {
   const [description, setDescription] = useState("");
   const [fileUrlInput, setFileUrlInput] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [visibility, setVisibility] = useState<"public" | "private">("public");
+  const [category, setCategory] = useState("Notes");
+  const [folderName, setFolderName] = useState("Root");
 
   const [uploadPhase, setUploadPhase] = useState<UploadPhase>("idle");
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -148,16 +151,33 @@ const UploadNotes = () => {
     forcedReason?: string
   ) => {
     let finalFileUrl = fileUrlInput.trim();
+    let r2FileId: string | undefined;
+    let r2StorageKey: string | undefined;
     const fileName = file ? file.name : "Document.pdf";
 
     if (file) {
       setUploadPhase("uploading");
       setUploadProgress(45);
-      setStatusMessage("Uploading verified note document...");
-      finalFileUrl = await uploadDocumentToStorage(file, user.uid, (percent, msg) => {
-        setUploadProgress(Math.max(45, percent));
-        setStatusMessage(msg);
-      });
+      setStatusMessage("Uploading verified note document to Cloudflare R2...");
+      const uploaded = await uploadDocumentToStorage(
+        file,
+        user.id,
+        (percent, msg) => {
+          setUploadProgress(Math.max(45, percent));
+          setStatusMessage(msg);
+        },
+        {
+          displayName: title.trim() || file.name,
+          subject: finalSubject.trim(),
+          category,
+          folderName: folderName.trim() || "Root",
+          description: description.trim() || aiResult?.extractedSummary || "",
+          visibility,
+        }
+      );
+      finalFileUrl = uploaded.fileUrl;
+      r2FileId = uploaded.fileId;
+      r2StorageKey = uploaded.storageKey;
     }
 
     setUploadPhase("saving");
@@ -174,18 +194,24 @@ const UploadNotes = () => {
         ? "Approved"
         : "Under AI Review");
 
-    const isApproved = resolvedStatus === "Approved";
+    const isApproved = visibility === "public" && resolvedStatus === "Approved";
     const uploaderDisplayName =
-      profile?.full_name || user.displayName || user.email?.split("@")[0] || "Student Contributor";
+      profile?.full_name ||
+      (typeof user.user_metadata?.full_name === "string" ? user.user_metadata.full_name : "") ||
+      user.email?.split("@")[0] ||
+      "Student Contributor";
 
     const notePayload = {
-      user_id: user.uid,
+      user_id: user.id,
       subject: finalSubject.trim(),
       chapter: chapter.trim() || aiResult?.detectedChapter || "General",
       title: title.trim(),
       class_level: finalClass,
       description: description.trim() || aiResult?.extractedSummary || "",
       file_url: finalFileUrl,
+      ...(r2FileId ? { file_id: r2FileId } : {}),
+      ...(r2StorageKey ? { storage_key: r2StorageKey } : {}),
+      visibility,
       file_name: fileName,
       ...(file ? { file_size: file.size } : {}),
       uploader_name: uploaderDisplayName,
@@ -226,7 +252,7 @@ const UploadNotes = () => {
         type: "note",
         message: `New note (${resolvedStatus}): "${title.trim()}" (${finalClass}) by ${uploaderDisplayName}`,
         user_name: uploaderDisplayName,
-        user_id: user.uid,
+        user_id: user.id,
       });
     } catch (notifErr) {
       console.warn("Could not dispatch admin notification:", notifErr);
@@ -295,7 +321,7 @@ const UploadNotes = () => {
     setAnalysisReport(null);
 
     try {
-      const existingNotes = await getNotesForDuplicateCheck(user.uid);
+      const existingNotes = await getNotesForDuplicateCheck(user.id);
       setUploadProgress(28);
       setStatusMessage("Under AI Review: Scanning content, OCR, and originality...");
 
@@ -750,10 +776,56 @@ const UploadNotes = () => {
               />
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-foreground">
+                  Category
+                </label>
+                <select
+                  disabled={isProcessing}
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                >
+                  <option value="Notes">Notes</option>
+                  <option value="Assignment">Assignment</option>
+                  <option value="Lab Manual">Lab Manual</option>
+                  <option value="Past Paper">Past Paper</option>
+                  <option value="Reference">Reference</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-foreground">
+                  Vault Folder
+                </label>
+                <input
+                  disabled={isProcessing}
+                  value={folderName}
+                  onChange={(e) => setFolderName(e.target.value)}
+                  placeholder="Root or Exam Prep"
+                  className="h-10 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-foreground">
+                  Sharing Visibility
+                </label>
+                <select
+                  disabled={isProcessing}
+                  value={visibility}
+                  onChange={(e) => setVisibility(e.target.value as "public" | "private")}
+                  className="h-10 w-full rounded-lg border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                >
+                  <option value="public">Public (Share with Students)</option>
+                  <option value="private">Private (My Vault Only)</option>
+                </select>
+              </div>
+            </div>
+
             {/* Drag & Drop File Zone */}
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-foreground">
-                Document File (PDF, DOCX, PPTX, TXT, JPG, PNG)
+                Document File (PDF, DOC/DOCX, PPT/PPTX, JPG, PNG, WebP)
               </label>
 
               {!file ? (
@@ -775,7 +847,7 @@ const UploadNotes = () => {
                     ref={fileInputRef}
                     type="file"
                     disabled={isProcessing}
-                    accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.jpg,.jpeg,.png,.webp"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.jpg,.jpeg,.png,.webp,.gif"
                     onChange={(e) => {
                       if (e.target.files?.[0]) {
                         setFile(e.target.files[0]);

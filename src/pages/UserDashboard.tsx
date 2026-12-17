@@ -40,7 +40,9 @@ import {
   Share2,
   Sparkles,
   CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  Cloud,
+  HardDrive
 } from "lucide-react";
 import {
   getUserNotes,
@@ -57,11 +59,9 @@ import {
   getSiteSettings,
   recordNoteDownload,
   incrementNoteView
-} from "@/integrations/firebase/db";
-import { storage } from "@/integrations/firebase/config";
-import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
+} from "@/integrations/supabase/db";
 import logo from "@/assets/logo.jpeg";
-import type { NoteItem } from "@/integrations/firebase/types";
+import type { NoteItem } from "@/integrations/supabase/domainTypes";
 import {
   DashboardOverviewSkeleton,
   DashboardCardsSkeleton,
@@ -69,14 +69,17 @@ import {
   DashboardStatsSkeleton
 } from "@/components/DashboardSkeletons";
 import { DocumentViewerModal } from "@/components/DocumentViewerModal";
+import { StudentFileVault } from "@/components/StudentFileVault";
 import { downloadNoteDocument } from "@/utils/fileUtils";
+import { uploadImageAsset } from "@/utils/fileStorage";
+import { listStudyFiles, formatStorageBytes } from "@/utils/r2Storage";
 import {
   generateReferralCode,
   getNoteEffectiveAiStatus,
   normalizePointsConfig,
 } from "@/utils/rewards";
 
-type UserTab = "overview" | "notes" | "favorites" | "rewards" | "questions" | "warnings" | "chat" | "settings" | "security";
+type UserTab = "overview" | "notes" | "vault" | "favorites" | "rewards" | "questions" | "warnings" | "chat" | "settings" | "security";
 
 const UserDashboard = () => {
   const { user, profile, updateProfileData, updateUserPassword, signOut, isAdmin } = useAuth();
@@ -111,7 +114,8 @@ const UserDashboard = () => {
   const [saving, setSaving] = useState(false);
 
   const hasPasswordProvider = Boolean(
-    user?.providerData?.some((p) => p.providerId === "password")
+    user?.app_metadata?.provider === "email" ||
+      user?.identities?.some((i) => i.provider === "email")
   );
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -180,9 +184,9 @@ const UserDashboard = () => {
 
   // User data queries
   const { data: myNotes = [], isLoading: isLoadingMyNotes } = useQuery({
-    queryKey: ["my-notes", user?.uid],
+    queryKey: ["my-notes", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getUserNotes(user.uid) : []),
+    queryFn: () => (user ? getUserNotes(user.id) : []),
   });
 
   const { data: allNotes = [], isLoading: isLoadingAllNotes } = useQuery({
@@ -191,18 +195,18 @@ const UserDashboard = () => {
   });
 
   const { data: favNoteIds = [], isLoading: isLoadingFavs } = useQuery({
-    queryKey: ["my-favorites-profile", user?.uid],
+    queryKey: ["my-favorites-profile", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getUserFavorites(user.uid) : []),
+    queryFn: () => (user ? getUserFavorites(user.id) : []),
   });
 
   const knownNotes = [...myNotes, ...allNotes.filter((n) => !myNotes.some((m) => m.id === n.id))];
   const myFavorites = knownNotes.filter((n) => favNoteIds.includes(n.id));
 
   const { data: warnings = [], isLoading: isLoadingWarnings } = useQuery({
-    queryKey: ["my-warnings", user?.uid],
+    queryKey: ["my-warnings", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getUserWarnings(user.uid) : []),
+    queryFn: () => (user ? getUserWarnings(user.id) : []),
   });
 
   const { data: notices = [], isLoading: isLoadingNotices } = useQuery({
@@ -211,9 +215,9 @@ const UserDashboard = () => {
   });
 
   const { data: chatRequests = [], isLoading: isLoadingChatRequests } = useQuery({
-    queryKey: ["my-chat-requests", user?.uid],
+    queryKey: ["my-chat-requests", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getChatRequestsForUser(user.uid) : []),
+    queryFn: () => (user ? getChatRequestsForUser(user.id) : []),
   });
 
   const { data: allUsers = [] } = useQuery({
@@ -222,15 +226,15 @@ const UserDashboard = () => {
   });
 
   const { data: myPointTransactions = [] } = useQuery({
-    queryKey: ["my-point-transactions", user?.uid],
+    queryKey: ["my-point-transactions", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getUserPointTransactions(user.uid) : []),
+    queryFn: () => (user ? getUserPointTransactions(user.id) : []),
   });
 
   const { data: myReferrals = [] } = useQuery({
-    queryKey: ["my-referrals", user?.uid],
+    queryKey: ["my-referrals", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getUserReferrals(user.uid) : []),
+    queryFn: () => (user ? getUserReferrals(user.id) : []),
   });
 
   const { data: siteSettings } = useQuery({
@@ -239,14 +243,35 @@ const UserDashboard = () => {
     staleTime: 60_000,
   });
 
+  const { data: r2VaultSummary } = useQuery({
+    queryKey: ["student-r2-summary", user?.id],
+    enabled: !!user,
+    queryFn: () => listStudyFiles({ scope: "mine", limit: 1 }).catch(() => null),
+  });
+
   const pointsConfig = normalizePointsConfig(siteSettings?.points_config);
-  const totalEarnedPoints = myPointTransactions.reduce(
+  const loggedEarnedPoints = myPointTransactions.reduce(
     (sum, tx) => sum + (Number(tx.points) || 0),
     0
   );
+  const approvedMyNotes = myNotes.filter(
+    (n) => n.is_approved === true || n.ai_status === "Approved"
+  );
+  const totalNoteDownloads = approvedMyNotes.reduce(
+    (sum, n) => sum + (Number(n.downloads_count || 0) || 0),
+    0
+  );
+  const estimatedBaselinePoints = user
+    ? pointsConfig.registration_points +
+      approvedMyNotes.length * pointsConfig.note_upload_points +
+      totalNoteDownloads * pointsConfig.note_download_points +
+      myReferrals.length * pointsConfig.referral_points
+    : 0;
+  const totalEarnedPoints =
+    myPointTransactions.length > 0 ? loggedEarnedPoints : estimatedBaselinePoints;
   const myReferralCode =
     profile?.referral_code ||
-    (user ? generateReferralCode(user.uid, profile?.full_name) : "");
+    (user ? generateReferralCode(user.id, profile?.full_name) : "");
   const shareOrigin =
     typeof window !== "undefined" && window.location.origin
       ? window.location.origin
@@ -267,7 +292,7 @@ const UserDashboard = () => {
   };
 
   const pendingRequests = chatRequests.filter(
-    (r) => r.receiver_id === user?.uid && r.status === "pending"
+    (r) => r.receiver_id === user?.id && r.status === "pending"
   );
 
   const totalNotificationsCount = warnings.length + pendingRequests.length + notices.filter((n) => n.is_active).length;
@@ -293,17 +318,7 @@ const UserDashboard = () => {
     try {
       let finalAvatarUrl = avatarUrl;
       if (avatarFile) {
-        try {
-          const fileRef = ref(storage, `avatars/${user.uid}_${Date.now()}`);
-          const snap = await uploadBytes(fileRef, avatarFile);
-          finalAvatarUrl = await getDownloadURL(snap.ref);
-        } catch (storageErr) {
-          finalAvatarUrl = await new Promise((resolve) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result as string);
-            reader.readAsDataURL(avatarFile);
-          });
-        }
+        finalAvatarUrl = await uploadImageAsset(avatarFile, "Avatar");
       }
 
       await updateProfileData({
@@ -789,6 +804,29 @@ const UserDashboard = () => {
 
               <button
                 onClick={() => {
+                  setActiveTab("vault");
+                  setMobileSidebarOpen(false);
+                }}
+                className={`flex w-full items-center ${sidebarOpen ? "justify-between px-3" : "md:justify-center md:px-2"} rounded-xl py-2.5 font-semibold transition-all cursor-pointer ${
+                  activeTab === "vault"
+                    ? "gradient-spark text-spark-foreground shadow-xs"
+                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                }`}
+                title="Study Files Vault (R2)"
+              >
+                <div className="flex items-center gap-3">
+                  <Cloud className="h-4 w-4 shrink-0" />
+                  <span className={`${!sidebarOpen ? "md:hidden" : "inline"}`}>Study Files Vault</span>
+                </div>
+                {r2VaultSummary && (
+                  <span className={`px-1.5 py-0.5 rounded-full bg-background/20 text-[10px] font-bold tabular-nums ${!sidebarOpen ? "md:hidden" : "inline-block"}`}>
+                    {r2VaultSummary.total}
+                  </span>
+                )}
+              </button>
+
+              <button
+                onClick={() => {
                   setActiveTab("favorites");
                   setMobileSidebarOpen(false);
                 }}
@@ -995,11 +1033,21 @@ const UserDashboard = () => {
                         <p className="text-[11px] text-green-600 mt-2">Personal study library</p>
                       </div>
                       <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
-                        <p className="text-xs font-semibold text-muted-foreground">Student SSID</p>
-                        <p className="font-mono text-xl font-bold text-foreground mt-1.5 tabular-nums">
-                          {profile?.ssid || "Assigning..."}
+                        <p className="text-xs font-semibold text-muted-foreground">R2 Storage Vault</p>
+                        <p className="font-heading text-2xl font-bold text-foreground mt-1.5 tabular-nums">
+                          {r2VaultSummary?.quota
+                            ? formatStorageBytes(r2VaultSummary.quota.usedBytes)
+                            : "0 B"}
                         </p>
-                        <p className="text-[11px] text-muted-foreground mt-2 truncate">Class: {profile?.grade || "Class 11/12"}</p>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("vault")}
+                          className="text-[11px] text-accent font-semibold hover:underline mt-2 cursor-pointer"
+                        >
+                          {r2VaultSummary?.quota
+                            ? `of ${formatStorageBytes(r2VaultSummary.quota.quotaBytes)} • Open Vault →`
+                            : "Open Study Files Vault →"}
+                        </button>
                       </div>
                     </div>
 
@@ -1175,7 +1223,7 @@ const UserDashboard = () => {
                                   className="h-8 px-2.5 rounded-xl text-xs cursor-pointer text-primary"
                                   onClick={() => {
                                     downloadNoteDocument(note.file_url!, note.file_name || `${note.title}.pdf`);
-                                    recordNoteDownload(note, user?.uid);
+                                    recordNoteDownload(note, user?.id);
                                     toast({ title: "Downloading file...", description: `${note.title}` });
                                   }}
                                   title="Download note document"
@@ -1191,6 +1239,9 @@ const UserDashboard = () => {
                   )}
                 </div>
               )}
+
+              {/* Section 2B: Study Files Vault (Cloudflare R2) */}
+              {activeTab === "vault" && <StudentFileVault />}
 
               {/* Section 3: Saved Favorites */}
               {activeTab === "favorites" && (
@@ -1239,7 +1290,7 @@ const UserDashboard = () => {
                                 className="h-8 px-2.5 rounded-xl text-xs cursor-pointer text-primary"
                                 onClick={() => {
                                   downloadNoteDocument(note.file_url!, note.file_name || `${note.title}.pdf`);
-                                  recordNoteDownload(note, user?.uid);
+                                  recordNoteDownload(note, user?.id);
                                   toast({ title: "Downloading file...", description: `${note.title}` });
                                 }}
                                 title="Download note document"

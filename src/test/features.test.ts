@@ -19,7 +19,7 @@ import {
   type PointTransactionItem,
   type ReferralRecordItem,
   type UserProfile,
-} from "@/integrations/firebase/types";
+} from "@/integrations/supabase/domainTypes";
 
 describe("Student SSID & Referral Code generation", () => {
   it("generates sequential 6-digit SSIDs starting from SS-000001", () => {
@@ -193,6 +193,35 @@ describe("Leaderboard, Top Contributor of the Month & Annual Best Student", () =
     const annual = computeAnnualAwardWinner(metrics, 2026);
     expect(annual?.user_id).toBe("u1");
     expect(annual?.ssid).toBe("SS-000001");
+  });
+
+  it("synthesizes accurate baseline points and rankings from users and notes when transactions ledger is empty", () => {
+    const fallbackMetrics = computeStudentMetrics({
+      users,
+      notes,
+      transactions: [],
+      referrals,
+      pointsConfig: {
+        registration_points: 50,
+        note_upload_points: 30,
+        referral_points: 40,
+        note_download_points: 5,
+      },
+      now,
+    });
+
+    // u1: 50 (reg) + 30 (1 approved note) + 40*5 (downloads) = 280 total
+    const u1 = fallbackMetrics.find((m) => m.user_id === "u1");
+    expect(u1?.total_points).toBe(280);
+
+    // u2: 50 (Feb reg) + 60 (2 June notes) + (15+10)*5 (June downloads) = 235 total, 185 monthly
+    const u2 = fallbackMetrics.find((m) => m.user_id === "u2");
+    expect(u2?.total_points).toBe(235);
+    expect(u2?.monthly_points).toBe(185);
+
+    // Top contributor of June should be u2 (185 June pts > u3 80 June referral pts)
+    expect(getTopContributorOfMonth(fallbackMetrics)?.user_id).toBe("u2");
+    expect(computeAnnualAwardWinner(fallbackMetrics, 2026)?.user_id).toBe("u1");
   });
 });
 

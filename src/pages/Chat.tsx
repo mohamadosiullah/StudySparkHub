@@ -12,10 +12,9 @@ import {
   getChatRequestsForUser,
   sendChatRequest,
   updateChatRequestStatus
-} from "@/integrations/firebase/db";
-import { storage } from "@/integrations/firebase/config";
-import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
-import type { UserProfile, ChatMessageItem } from "@/integrations/firebase/types";
+} from "@/integrations/supabase/db";
+import { uploadImageAsset } from "@/utils/fileStorage";
+import type { UserProfile, ChatMessageItem } from "@/integrations/supabase/domainTypes";
 
 const Chat = () => {
   const { user, profile, isAdmin } = useAuth();
@@ -66,28 +65,28 @@ const Chat = () => {
           setActiveSection("users");
         }
       }
-    } else if (!selectedUser && adminProfile && activeSection === "admin" && user?.uid !== adminProfile.user_id) {
+    } else if (!selectedUser && adminProfile && activeSection === "admin" && user?.id !== adminProfile.user_id) {
       setSelectedUser(adminProfile);
     }
   }, [searchParams, allUsers, adminProfile]);
 
   // Chat requests
   const { data: chatRequests = [] } = useQuery({
-    queryKey: ["chat-requests", user?.uid],
+    queryKey: ["chat-requests", user?.id],
     enabled: !!user,
-    queryFn: () => (user ? getChatRequestsForUser(user.uid) : []),
+    queryFn: () => (user ? getChatRequestsForUser(user.id) : []),
     refetchInterval: 5000,
   });
 
   const pendingForMe = chatRequests.filter(
-    (r) => r.receiver_id === user?.uid && r.status === "pending"
+    (r) => r.receiver_id === user?.id && r.status === "pending"
   );
 
   // Polling / fetching active messages without triggering page-level scrolls
   const fetchActiveMessages = async () => {
     if (!user || !selectedUser) return;
     const otherId = selectedUser.user_id || selectedUser.id || "";
-    const msgs = await getChatMessagesBetween(user.uid, otherId);
+    const msgs = await getChatMessagesBetween(user.id, otherId);
     setMessages((prev) => {
       if (
         prev.length === msgs.length &&
@@ -129,7 +128,7 @@ const Chat = () => {
 
     try {
       await sendChatMessage({
-        sender_id: user.uid,
+        sender_id: user.id,
         receiver_id: otherId,
         message: text,
         created_at: new Date().toISOString(),
@@ -144,21 +143,10 @@ const Chat = () => {
     if (!user || !selectedUser) return;
     setUploading(true);
     try {
-      let imageUrl = "";
-      try {
-        const fileRef = ref(storage, `chat_media/${user.uid}_${Date.now()}_${file.name}`);
-        const snap = await uploadBytes(fileRef, file);
-        imageUrl = await getDownloadURL(snap.ref);
-      } catch {
-        imageUrl = await new Promise((res) => {
-          const reader = new FileReader();
-          reader.onload = () => res(reader.result as string);
-          reader.readAsDataURL(file);
-        });
-      }
+      const imageUrl = await uploadImageAsset(file, "Chat Image");
 
       await sendChatMessage({
-        sender_id: user.uid,
+        sender_id: user.id,
         receiver_id: selectedUser.user_id || selectedUser.id || "",
         message: "Shared an image",
         image_url: imageUrl,
@@ -175,7 +163,7 @@ const Chat = () => {
   const handleSendRequest = async (targetUserId: string) => {
     if (!user) return;
     try {
-      await sendChatRequest(user.uid, targetUserId);
+      await sendChatRequest(user.id, targetUserId);
       toast({ title: "Chat request sent!" });
       queryClient.invalidateQueries({ queryKey: ["chat-requests"] });
     } catch (err: any) {
@@ -193,8 +181,8 @@ const Chat = () => {
 
   const filteredUsers = allUsers.filter(
     (u) =>
-      u.user_id !== user?.uid &&
-      u.id !== user?.uid &&
+      u.user_id !== user?.id &&
+      u.id !== user?.id &&
       ((u.full_name || "").toLowerCase().includes(userSearch.toLowerCase()) ||
         (u.email || "").toLowerCase().includes(userSearch.toLowerCase()))
   );
@@ -354,7 +342,7 @@ const Chat = () => {
                 {/* Messages Body */}
                 <div ref={messagesContainerRef} className="flex-1 min-h-0 p-5 overflow-y-auto space-y-3 overscroll-contain">
                   {messages.map((m) => {
-                    const isMe = m.sender_id === user?.uid;
+                    const isMe = m.sender_id === user?.id;
                     return (
                       <div key={m.id} className={`flex ${isMe ? "justify-end" : "justify-start"}`}>
                         <div
@@ -366,8 +354,7 @@ const Chat = () => {
                             <img
                               src={m.image_url}
                               alt="Attachment"
-                              className="mb-2 max-h-48 rounded-lg object-contain cursor-pointer"
-                              onClick={() => window.open(m.image_url!, "_blank")}
+                              className="mb-2 max-h-48 rounded-lg object-contain"
                             />
                           )}
                           <p>{m.message}</p>

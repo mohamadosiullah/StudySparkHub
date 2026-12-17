@@ -23,8 +23,8 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/useAuth";
-import { searchApprovedNotes } from "@/integrations/firebase/db";
-import type { NoteItem } from "@/integrations/firebase/types";
+import { searchApprovedNotes } from "@/integrations/supabase/db";
+import type { NoteItem } from "@/integrations/supabase/domainTypes";
 import logo from "@/assets/logo.jpeg";
 import { motion, AnimatePresence } from "framer-motion";
 import { useTheme } from "next-themes";

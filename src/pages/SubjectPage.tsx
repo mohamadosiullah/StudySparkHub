@@ -13,9 +13,9 @@ import {
   sendChatRequest,
   incrementNoteView,
   recordNoteDownload
-} from "@/integrations/firebase/db";
-import { ADMIN_EMAILS } from "@/integrations/firebase/config";
-import { EDUCATION_CLASSES, NoteItem } from "@/integrations/firebase/types";
+} from "@/integrations/supabase/db";
+import { ADMIN_EMAILS } from "@/integrations/supabase/client";
+import { EDUCATION_CLASSES, NoteItem } from "@/integrations/supabase/domainTypes";
 import { DocumentViewerModal } from "@/components/DocumentViewerModal";
 import { downloadNoteDocument } from "@/utils/fileUtils";
 
@@ -55,11 +55,11 @@ const SubjectPage = () => {
   });
 
   const { data: favorites = [] } = useQuery({
-    queryKey: ["user-favorites-subject", user?.uid],
+    queryKey: ["user-favorites-subject", user?.id],
     enabled: !!user,
     queryFn: async () => {
       if (!user) return [];
-      return await getUserFavorites(user.uid);
+      return await getUserFavorites(user.id);
     },
   });
 
@@ -68,7 +68,7 @@ const SubjectPage = () => {
       toast({ variant: "destructive", title: "Please log in", description: "You need an account to save notes to your favorites." });
       return;
     }
-    const isAdded = await toggleFavorite(user.uid, noteId);
+    const isAdded = await toggleFavorite(user.id, noteId);
     toast({
       title: isAdded ? "Added to Favorites" : "Removed from Favorites",
       description: isAdded ? "Note saved to your profile library." : "Note removed from your favorites."
@@ -83,13 +83,13 @@ const SubjectPage = () => {
       navigate("/auth");
       return;
     }
-    if (noteUserId === user.uid) {
+    if (noteUserId === user.id) {
       toast({ title: "This is your note" });
       return;
     }
 
     try {
-      await sendChatRequest(user.uid, noteUserId);
+      await sendChatRequest(user.id, noteUserId);
       toast({
         title: "Study Chat Opened",
         description: `Connected with ${uploaderName || "contributor"}.`
@@ -269,7 +269,7 @@ const SubjectPage = () => {
                             className="flex-1 gap-1.5 text-xs h-9 gradient-spark text-spark-foreground border-0 font-medium cursor-pointer shadow-xs"
                             onClick={() => {
                               downloadNoteDocument(note.file_url!, note.file_name || `${note.title}.pdf`);
-                              recordNoteDownload(note, user?.uid);
+                              recordNoteDownload(note, user?.id);
                               toast({ title: "Downloading PDF...", description: `${note.title}` });
                             }}
                           >
@@ -279,7 +279,7 @@ const SubjectPage = () => {
                       )}
                     </div>
 
-                    {user && note.user_id && note.user_id !== user.uid && (
+                    {user && note.user_id && note.user_id !== user.id && (
                       <Button
                         size="sm"
                         variant="ghost"
