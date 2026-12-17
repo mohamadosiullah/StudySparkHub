@@ -1,0 +1,22 @@
+# StudySpark
+
+> Curated subject-wise notes, important questions, and study resources for students, by Mohamad Osiullah.
+
+StudySpark is an educational platform offering free, organized study notes across subjects like Physics, Chemistry, Mathematics, Biology, Computer Science, English, and Nepali, plus community-reviewed important questions and peer reviews.
+
+## Pages
+
+- [Home](/): Overview, featured notes, subjects, and announcements.
+- [Important Questions](/important-questions): Community-curated questions and admin-approved answers.
+- [Reviews](/reviews): Student reviews and ratings of notes and resources.
+- [Contact](/contact): Send feedback, questions, or suggestions to the StudySpark team.
+
+## Subjects
+
+- [Physics](/subjects/Physics)
+- [Chemistry](/subjects/Chemistry)
+- [Mathematics](/subjects/Mathematics)
+- [Biology](/subjects/Biology)
+- [Computer Science](/subjects/Computer%20Science)
+- [English](/subjects/English)
+- [Nepali](/subjects/Nepali)

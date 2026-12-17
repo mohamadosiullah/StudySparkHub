@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1797482397135,
+      "tag": "0000_permanent_profile_ssids",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797482426535,
+      "tag": "0001_validate_required_profile_ssids",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797482479112,
+      "tag": "0002_enable_profile_list_updates",
+      "breakpoints": true
+    }
+  ]
+}

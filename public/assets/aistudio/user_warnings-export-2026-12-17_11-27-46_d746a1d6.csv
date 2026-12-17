@@ -1,0 +1,3 @@
+id;user_id;type;message;is_read;created_at
+b1c9689a-7ece-4902-b533-98d14316a670;bc84a144-a27c-4475-97ad-2a13d3bd85aa;warning;aa;true;2026-03-31 03:10:59.044149+00
+a336bc58-a33d-4d64-b931-549748910ca1;bc84a144-a27c-4475-97ad-2a13d3bd85aa;warning;You are restricted  ;false;2026-04-01 17:27:14.48511+00

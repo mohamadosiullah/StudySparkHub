@@ -1,0 +1,158 @@
+{
+  "$schema": "https://firebase.google.com/docs/firestore/blueprint/v1",
+  "collections": {
+    "users": {
+      "description": "User profile information and role assignments",
+      "fields": {
+        "email": { "type": "string" },
+        "full_name": { "type": "string" },
+        "role": { "type": "string", "enum": ["student", "admin"] },
+        "avatar_url": { "type": "string", "nullable": true },
+        "is_blocked": { "type": "boolean" },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      }
+    },
+    "notes": {
+      "description": "All subject notes and study resources",
+      "fields": {
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "chapter": { "type": "string" },
+        "description": { "type": "string", "nullable": true },
+        "file_url": { "type": "string" },
+        "file_name": { "type": "string", "nullable": true },
+        "user_id": { "type": "string" },
+        "uploader_name": { "type": "string", "nullable": true },
+        "is_approved": { "type": "boolean" },
+        "created_at": { "type": "string" },
+        "views_count": { "type": "number", "nullable": true },
+        "downloads_count": { "type": "number", "nullable": true }
+      }
+    },
+    "important_questions": {
+      "description": "Exam preparation and important questions store",
+      "fields": {
+        "subject": { "type": "string" },
+        "class": { "type": "string", "nullable": true },
+        "chapter": { "type": "string", "nullable": true },
+        "question": { "type": "string" },
+        "answer": { "type": "string" },
+        "user_id": { "type": "string" },
+        "author_name": { "type": "string", "nullable": true },
+        "is_approved": { "type": "boolean" },
+        "created_at": { "type": "string" }
+      }
+    },
+    "reviews": {
+      "description": "Student testimonials and feedback",
+      "fields": {
+        "user_id": { "type": "string" },
+        "reviewer_name": { "type": "string" },
+        "rating": { "type": "number" },
+        "message": { "type": "string" },
+        "created_at": { "type": "string" }
+      }
+    },
+    "contact_messages": {
+      "description": "Messages submitted from contact form",
+      "fields": {
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "subject": { "type": "string" },
+        "message": { "type": "string" },
+        "is_read": { "type": "boolean" },
+        "created_at": { "type": "string" }
+      }
+    },
+    "notices": {
+      "description": "Announcements and notices posted by admin",
+      "fields": {
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "is_active": { "type": "boolean" },
+        "created_at": { "type": "string" },
+        "created_by": { "type": "string" }
+      }
+    },
+    "favorites": {
+      "description": "User bookmarked notes",
+      "fields": {
+        "user_id": { "type": "string" },
+        "note_id": { "type": "string" },
+        "created_at": { "type": "string" }
+      }
+    },
+    "user_warnings": {
+      "description": "Warnings or notices sent to users by admin",
+      "fields": {
+        "user_id": { "type": "string" },
+        "type": { "type": "string" },
+        "message": { "type": "string" },
+        "created_at": { "type": "string" },
+        "created_by": { "type": "string" }
+      }
+    },
+    "admin_notifications": {
+      "description": "Alerts and notifications for admin dashboard",
+      "fields": {
+        "type": { "type": "string" },
+        "message": { "type": "string" },
+        "user_name": { "type": "string", "nullable": true },
+        "user_id": { "type": "string", "nullable": true },
+        "is_read": { "type": "boolean" },
+        "created_at": { "type": "string" }
+      }
+    },
+    "chat_messages": {
+      "description": "Direct and admin chat messages",
+      "fields": {
+        "sender_id": { "type": "string" },
+        "receiver_id": { "type": "string" },
+        "message": { "type": "string" },
+        "image_url": { "type": "string", "nullable": true },
+        "created_at": { "type": "string" }
+      }
+    },
+    "chat_requests": {
+      "description": "Peer study chat connection requests",
+      "fields": {
+        "sender_id": { "type": "string" },
+        "receiver_id": { "type": "string" },
+        "status": { "type": "string" },
+        "created_at": { "type": "string" }
+      }
+    },
+    "public_questions": {
+      "description": "Public community Q&A questions",
+      "fields": {
+        "user_id": { "type": "string" },
+        "question": { "type": "string" },
+        "author_name": { "type": "string" },
+        "created_at": { "type": "string" }
+      }
+    },
+    "public_answers": {
+      "description": "Answers to public Q&A questions",
+      "fields": {
+        "question_id": { "type": "string" },
+        "user_id": { "type": "string" },
+        "author_name": { "type": "string" },
+        "answer": { "type": "string" },
+        "created_at": { "type": "string" }
+      }
+    },
+    "site_settings": {
+      "description": "Global website configuration and founder info",
+      "fields": {
+        "founder_name": { "type": "string" },
+        "founder_photo_url": { "type": "string", "nullable": true },
+        "founder_institution": { "type": "string" },
+        "founder_class": { "type": "string" },
+        "founder_address": { "type": "string" },
+        "founder_email": { "type": "string" },
+        "updated_at": { "type": "string" }
+      }
+    }
+  }
+}
