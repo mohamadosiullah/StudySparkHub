@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
@@ -12,22 +13,31 @@ import ScrollToTop from "@/components/ScrollToTop";
 import AiAssistant from "@/components/AiAssistant";
 import OpeningSplash from "@/components/OpeningSplash";
 import Index from "./pages/Index";
-import SubjectPage from "./pages/SubjectPage";
-import ImportantQuestions from "./pages/ImportantQuestions";
-import Contact from "./pages/Contact";
-import Auth from "./pages/Auth";
-import AdminDashboard from "./pages/AdminDashboard";
-import Reviews from "./pages/Reviews";
-import UploadNotes from "./pages/UploadNotes";
-import Profile from "./pages/Profile";
-import UserDashboard from "./pages/UserDashboard";
-import Chat from "./pages/Chat";
-import TermsAndConditions from "./pages/TermsAndConditions";
-import PrivacyPolicy from "./pages/PrivacyPolicy";
-import Leaderboard from "./pages/Leaderboard";
-import NotFound from "./pages/NotFound";
+
+const SubjectPage = lazy(() => import("./pages/SubjectPage"));
+const ImportantQuestions = lazy(() => import("./pages/ImportantQuestions"));
+const Contact = lazy(() => import("./pages/Contact"));
+const Auth = lazy(() => import("./pages/Auth"));
+const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
+const Reviews = lazy(() => import("./pages/Reviews"));
+const UploadNotes = lazy(() => import("./pages/UploadNotes"));
+const UserDashboard = lazy(() => import("./pages/UserDashboard"));
+const Chat = lazy(() => import("./pages/Chat"));
+const TermsAndConditions = lazy(() => import("./pages/TermsAndConditions"));
+const PrivacyPolicy = lazy(() => import("./pages/PrivacyPolicy"));
+const Leaderboard = lazy(() => import("./pages/Leaderboard"));
+const NotFound = lazy(() => import("./pages/NotFound"));
 
 const queryClient = new QueryClient();
+
+const RouteFallback = () => (
+  <div className="min-h-[60vh] flex items-center justify-center">
+    <div
+      className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin"
+      aria-label="Loading page"
+    />
+  </div>
+);
 
 const AnimatedRoutes = () => {
   const location = useLocation();
@@ -40,25 +50,27 @@ const AnimatedRoutes = () => {
         exit={{ opacity: 0, y: -8 }}
         transition={{ duration: 0.25, ease: "easeOut" }}
       >
-        <Routes location={location}>
-          <Route path="/" element={<Index />} />
-          <Route path="/subjects/:subject" element={<SubjectPage />} />
-          <Route path="/important-questions" element={<ImportantQuestions />} />
-          <Route path="/contact" element={<Contact />} />
-          <Route path="/auth" element={<Auth />} />
-          <Route path="/admin" element={<AdminDashboard />} />
-          <Route path="/dashboard" element={<UserDashboard />} />
-          <Route path="/reviews" element={<Reviews />} />
-          <Route path="/leaderboard" element={<Leaderboard />} />
-          <Route path="/upload-notes" element={<UploadNotes />} />
-          <Route path="/profile" element={<UserDashboard />} />
-          <Route path="/chat" element={<Chat />} />
-          <Route path="/terms" element={<TermsAndConditions />} />
-          <Route path="/terms-and-conditions" element={<TermsAndConditions />} />
-          <Route path="/privacy" element={<PrivacyPolicy />} />
-          <Route path="/privacy-policy" element={<PrivacyPolicy />} />
-          <Route path="*" element={<NotFound />} />
-        </Routes>
+        <Suspense fallback={<RouteFallback />}>
+          <Routes location={location}>
+            <Route path="/" element={<Index />} />
+            <Route path="/subjects/:subject" element={<SubjectPage />} />
+            <Route path="/important-questions" element={<ImportantQuestions />} />
+            <Route path="/contact" element={<Contact />} />
+            <Route path="/auth" element={<Auth />} />
+            <Route path="/admin" element={<AdminDashboard />} />
+            <Route path="/dashboard" element={<UserDashboard />} />
+            <Route path="/reviews" element={<Reviews />} />
+            <Route path="/leaderboard" element={<Leaderboard />} />
+            <Route path="/upload-notes" element={<UploadNotes />} />
+            <Route path="/profile" element={<UserDashboard />} />
+            <Route path="/chat" element={<Chat />} />
+            <Route path="/terms" element={<TermsAndConditions />} />
+            <Route path="/terms-and-conditions" element={<TermsAndConditions />} />
+            <Route path="/privacy" element={<PrivacyPolicy />} />
+            <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+        </Suspense>
       </motion.div>
     </AnimatePresence>
   );

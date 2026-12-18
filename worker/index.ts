@@ -1,4 +1,5 @@
 import { runAiTutorChat, runNoteAnalysis } from "./aiService";
+import { getPublicClientConfig } from "./publicConfig";
 import { handleR2Request, jsonResponse, type R2WorkerEnv } from "./r2Service";
 
 interface Env extends R2WorkerEnv {
@@ -11,6 +12,7 @@ interface Env extends R2WorkerEnv {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const publicConfig = getPublicClientConfig(env);
 
     if (url.pathname === "/api/health" && request.method === "GET") {
       return jsonResponse({
@@ -18,7 +20,19 @@ export default {
         aiConfigured: Boolean(env.GEMINI_API_KEY),
         r2Configured: Boolean(env.NOTES_BUCKET),
         r2Bucket: "studyspark-notes",
-        supabaseConfigured: Boolean(env.SUPABASE_URL || env.SUPABASE_PUBLISHABLE_KEY),
+        supabaseConfigured: Boolean(
+          publicConfig.supabaseUrl && publicConfig.supabasePublishableKey
+        ),
+      });
+    }
+
+    if (url.pathname === "/api/config" && request.method === "GET") {
+      return new Response(JSON.stringify(publicConfig), {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        },
       });
     }
 

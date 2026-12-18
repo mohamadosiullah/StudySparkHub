@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import { runAiTutorChat, runNoteAnalysis } from "./worker/aiService";
+import { getPublicClientConfig } from "./worker/publicConfig";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,14 +11,31 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: "25mb" }));
 
+  const readPublicConfig = () =>
+    getPublicClientConfig({
+      SUPABASE_URL: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL,
+      SUPABASE_PUBLISHABLE_KEY:
+        process.env.SUPABASE_PUBLISHABLE_KEY ||
+        process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+        process.env.VITE_SUPABASE_ANON_KEY,
+      SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    });
+
   app.get("/api/health", (_req, res) => {
+    const publicConfig = readPublicConfig();
     res.json({
       ok: true,
       aiConfigured: Boolean(process.env.GEMINI_API_KEY),
       r2Configured: false,
       r2Bucket: "studyspark-notes",
-      supabaseConfigured: Boolean(process.env.VITE_SUPABASE_URL || process.env.VITE_SUPABASE_PUBLISHABLE_KEY),
+      supabaseConfigured: Boolean(
+        publicConfig.supabaseUrl && publicConfig.supabasePublishableKey
+      ),
     });
+  });
+
+  app.get("/api/config", (_req, res) => {
+    res.set("Cache-Control", "no-store").json(readPublicConfig());
   });
 
   app.post("/api/ai/chat", async (req, res) => {

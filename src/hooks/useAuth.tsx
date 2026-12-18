@@ -195,11 +195,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  const missingSupabaseConfigMsg =
+    "Supabase is not configured in this environment. Set VITE_SUPABASE_PUBLISHABLE_KEY (Build variable) or SUPABASE_PUBLISHABLE_KEY (Runtime variable) and redeploy.";
+
   const signInWithEmail = async (email: string, pass: string) => {
     if (!isSupabaseConfigured) {
-      throw new Error(
-        "Supabase is not configured in this environment. Missing VITE_SUPABASE_PUBLISHABLE_KEY."
-      );
+      throw new Error(missingSupabaseConfigMsg);
     }
     const { data, error } = await supabase.auth.signInWithPassword({
       email: email.trim().toLowerCase(),
@@ -228,9 +229,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     extra?: { phone?: string; grade?: string; favorite_subject?: string; referralCode?: string }
   ): Promise<boolean> => {
     if (!isSupabaseConfigured) {
-      throw new Error(
-        "Supabase is not configured in this environment. Missing VITE_SUPABASE_PUBLISHABLE_KEY."
-      );
+      throw new Error(missingSupabaseConfigMsg);
     }
     const cleanEmail = email.trim().toLowerCase();
     if (extra?.referralCode && typeof window !== "undefined") {
@@ -271,6 +270,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const signInWithGoogle = async (referralCode?: string) => {
+    if (!isSupabaseConfigured) {
+      throw new Error(missingSupabaseConfigMsg);
+    }
     if (referralCode && typeof window !== "undefined") {
       window.localStorage.setItem(PENDING_REFERRAL_KEY, referralCode.trim());
     }
@@ -286,9 +288,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const sendPasswordReset = async (email: string) => {
     if (!isSupabaseConfigured) {
-      throw new Error(
-        "Supabase is not configured in this environment. Missing VITE_SUPABASE_PUBLISHABLE_KEY."
-      );
+      throw new Error(missingSupabaseConfigMsg);
     }
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes("@")) {
