@@ -1126,3 +1126,65 @@ $$;
 
 REVOKE EXECUTE ON FUNCTION public.add_user_points(uuid, integer, boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.add_user_points(uuid, integer, boolean) TO authenticated, service_role;
+
+-- ============================================================================
+-- 9. Explicit schema & table GRANTs (prevents 42501 "permission denied for table")
+--    Row Level Security (RLS) policies above still strictly enforce row access.
+-- ============================================================================
+
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+
+-- Public read tables (RLS filters rows, e.g. only approved notes / active notices)
+GRANT SELECT ON TABLE
+  public.profiles,
+  public.notes,
+  public.reviews,
+  public.notices,
+  public.important_questions,
+  public.public_questions,
+  public.public_answers,
+  public.site_settings,
+  public.point_transactions,
+  public.referrals,
+  public.annual_awards
+TO anon;
+
+-- Public submission tables (contact form, public Q&A, app event notifications)
+GRANT INSERT ON TABLE
+  public.contact_messages,
+  public.public_questions,
+  public.public_answers,
+  public.admin_notifications
+TO anon;
+
+-- Authenticated user access (strictly scoped by RLS policies on every table)
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.profiles,
+  public.user_roles,
+  public.notes,
+  public.favorites,
+  public.solved_questions,
+  public.reviews,
+  public.contact_messages,
+  public.notices,
+  public.important_questions,
+  public.chat_messages,
+  public.chat_requests,
+  public.public_questions,
+  public.public_answers,
+  public.user_warnings,
+  public.admin_notifications,
+  public.site_settings,
+  public.study_files,
+  public.storage_settings,
+  public.user_storage_quotas,
+  public.storage_audit_logs,
+  public.point_transactions,
+  public.referrals,
+  public.note_downloads,
+  public.annual_awards
+TO authenticated;
+
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
+

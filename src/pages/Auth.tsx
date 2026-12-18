@@ -2,7 +2,8 @@ import { useState, useEffect } from "react";
 import { Helmet } from "react-helmet-async";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth, PENDING_REFERRAL_KEY } from "@/hooks/useAuth";
-import { addAdminNotification } from "@/integrations/supabase/db";
+import { ADMIN_EMAILS } from "@/integrations/supabase/client";
+import { addAdminNotification, checkProfileExistsByEmail } from "@/integrations/supabase/db";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -16,18 +17,13 @@ import {
   EyeOff,
   KeyRound,
   ShieldAlert,
-  Sparkles,
   CheckCircle2,
-  BookOpen
+  AlertCircle,
+  Loader2,
+  Info,
 } from "lucide-react";
 import logo from "@/assets/logo.jpeg";
-import { motion, AnimatePresence } from "framer-motion";
-
-const ADMIN_EMAIL = "mdasiullah195@gmail.com";
-const SECURITY_ANSWERS = {
-  q1: "aashu",
-  q2: "sayara bano + meenu",
-};
+import { motion } from "framer-motion";
 
 const CLASS_OPTIONS = [
   "Class 11 - Science",
@@ -58,7 +54,7 @@ const SUBJECT_OPTIONS = [
 ];
 
 const Auth = () => {
-  const [mode, setMode] = useState<"login" | "signup" | "forgot" | "admin-forgot">("login");
+  const [mode, setMode] = useState<"login" | "signup" | "forgot" | "admin-forgot" | "reset-password">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -71,16 +67,62 @@ const Auth = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Legacy email profile lookup & inline reset state (for migrated database users)
+  const [profileCheckStatus, setProfileCheckStatus] = useState<"idle" | "checking" | "found" | "not_found">("idle");
+  const [checkedEmail, setCheckedEmail] = useState("");
+  const [loginFailedForExisting, setLoginFailedForExisting] = useState(false);
+  const [inlineResetSending, setInlineResetSending] = useState(false);
+  const [inlineResetSentTo, setInlineResetSentTo] = useState<string | null>(null);
+  const [inlineResetError, setInlineResetError] = useState<string | null>(null);
+
+  // Forgot password
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotStep, setForgotStep] = useState<"email" | "sent">("email");
+  const [forgotError, setForgotError] = useState<string | null>(null);
+
+  // Admin password reset (email-link verification only; no hardcoded secrets)
+  const [adminForgotEmail, setAdminForgotEmail] = useState(ADMIN_EMAILS[0] || "");
+  const [adminForgotStep, setAdminForgotStep] = useState<"email" | "sent">("email");
+  const [adminForgotError, setAdminForgotError] = useState<string | null>(null);
+
+  // Recovery / Set New Password
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { toast } = useToast();
-  const { user, loading: authLoading, signInWithEmail, signUpWithEmail, signInWithGoogle, sendPasswordReset } = useAuth();
+  const {
+    user,
+    loading: authLoading,
+    isPasswordRecovery,
+    signInWithEmail,
+    signUpWithEmail,
+    signInWithGoogle,
+    sendPasswordReset,
+    completePasswordReset,
+    clearPasswordRecovery,
+  } = useAuth();
+
+  const urlHasRecovery =
+    (typeof window !== "undefined" && window.location.hash.includes("type=recovery")) ||
+    searchParams.get("type") === "recovery";
 
   useEffect(() => {
-    if (!authLoading && user && !window.location.hash.includes("type=recovery")) {
+    if (isPasswordRecovery || urlHasRecovery) {
+      setMode("reset-password");
+    }
+  }, [isPasswordRecovery, urlHasRecovery]);
+
+  useEffect(() => {
+    if (!authLoading && user && !isPasswordRecovery && !urlHasRecovery) {
       navigate("/dashboard", { replace: true });
     }
-  }, [authLoading, user, navigate]);
+  }, [authLoading, user, isPasswordRecovery, urlHasRecovery, navigate]);
 
   useEffect(() => {
     const refParam = searchParams.get("ref")?.trim();
@@ -102,31 +144,83 @@ const Auth = () => {
     }
   }, [searchParams]);
 
-  // Forgot password
-  const [forgotEmail, setForgotEmail] = useState("");
-  const [forgotStep, setForgotStep] = useState<"email" | "sent">("email");
+  const checkEmailInDatabase = async (rawEmail: string): Promise<boolean> => {
+    const clean = rawEmail.trim().toLowerCase();
+    if (!clean || !clean.includes("@") || !clean.includes(".")) {
+      setProfileCheckStatus("idle");
+      setCheckedEmail("");
+      return false;
+    }
+    if (clean === checkedEmail && (profileCheckStatus === "found" || profileCheckStatus === "not_found")) {
+      return profileCheckStatus === "found";
+    }
+    setProfileCheckStatus("checking");
+    const exists = await checkProfileExistsByEmail(clean);
+    setCheckedEmail(clean);
+    setProfileCheckStatus(exists ? "found" : "not_found");
+    return exists;
+  };
 
-  // Admin forgot password
-  const [adminForgotStep, setAdminForgotStep] = useState<"security" | "email" | "sent">("security");
-  const [secQ1, setSecQ1] = useState("");
-  const [secQ2, setSecQ2] = useState("");
-  const [attempts, setAttempts] = useState(0);
-  const [locked, setLocked] = useState(false);
-  const [adminEmailInput, setAdminEmailInput] = useState("");
+  const handleSendInlineResetLink = async (targetEmail?: string) => {
+    const clean = (targetEmail ?? email).trim().toLowerCase();
+    if (!clean || !clean.includes("@")) {
+      setInlineResetError("Please enter a valid email address first.");
+      return;
+    }
+    setInlineResetError(null);
+    setInlineResetSending(true);
+    try {
+      await sendPasswordReset(clean);
+      setInlineResetSentTo(clean);
+      toast({
+        title: "Reset Link Sent!",
+        description: `Check your email inbox (and Spam/Junk folder) for ${clean}.`,
+      });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Failed to send password reset link.";
+      setInlineResetError(msg);
+      toast({ variant: "destructive", title: "Could Not Send Reset Link", description: msg });
+    } finally {
+      setInlineResetSending(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAuthError(null);
+    setInlineResetError(null);
+    setLoginFailedForExisting(false);
     setLoading(true);
 
     try {
       if (mode === "login") {
-        await signInWithEmail(email, password);
+        const cleanEmail = email.trim().toLowerCase();
+        try {
+          await signInWithEmail(cleanEmail, password);
+        } catch (loginErr: unknown) {
+          const errMsg = loginErr instanceof Error ? loginErr.message : "Invalid email or password.";
+          if (/invalid email or password|invalid login credentials/i.test(errMsg)) {
+            const existsInDb = await checkEmailInDatabase(cleanEmail);
+            if (existsInDb) {
+              setLoginFailedForExisting(true);
+              setAuthError(null);
+              toast({
+                variant: "destructive",
+                title: "Password Reset Required",
+                description:
+                  "Your profile was found in our database. Please reset your old password first, then log in.",
+              });
+              return;
+            }
+          }
+          throw loginErr;
+        }
         toast({ title: "Welcome back!", description: "Successfully logged in to StudySpark." });
-        await addAdminNotification({
+        addAdminNotification({
           type: "login",
-          message: `User logged in: ${email}`,
-          user_name: email,
-        });
+          message: `User logged in: ${cleanEmail}`,
+          user_name: cleanEmail,
+        }).catch(() => {});
         navigate("/");
       } else if (mode === "signup") {
         if (!fullName.trim()) {
@@ -152,34 +246,41 @@ const Auth = () => {
 
         const chosenSubject = favoriteSubject === "Other" ? customSubject || "General" : favoriteSubject;
 
-        await signUpWithEmail(email, password, fullName, {
+        const hasSession = await signUpWithEmail(email, password, fullName, {
           phone: phone.trim(),
           grade: grade,
           favorite_subject: chosenSubject,
           referralCode: referralCode.trim() || undefined,
         });
 
-        toast({
-          title: "Account Created & Logged In!",
-          description: `Welcome ${fullName}! Your student profile and SSID are ready.`,
-        });
-
-        await addAdminNotification({
+        addAdminNotification({
           type: "signup",
-          message: `New student account created: ${fullName} (${email}), Phone: ${phone}, Class: ${grade}, Fav Subject: ${chosenSubject}`,
+          message: `New student account created: ${fullName} (${email.trim().toLowerCase()}), Phone: ${phone}, Class: ${grade}, Fav Subject: ${chosenSubject}`,
           user_name: fullName || email,
-        });
+        }).catch(() => {});
 
-        navigate("/dashboard");
+        if (hasSession) {
+          toast({
+            title: "Account Created & Logged In!",
+            description: `Welcome ${fullName}! Your student profile and SSID are ready.`,
+          });
+          navigate("/dashboard");
+        } else {
+          toast({
+            title: "Verify Your Email",
+            description: `We sent a confirmation link to ${email.trim().toLowerCase()}. Confirm it, then log in.`,
+          });
+          setMode("login");
+        }
       }
-    } catch (error: any) {
-      console.error("Auth error:", error);
-      let msg = error.message || "An error occurred during authentication.";
-      if (/invalid login credentials/i.test(msg)) {
-        msg = "Invalid email or password. Please verify your credentials.";
-      } else if (/already registered|already exists/i.test(msg)) {
-        msg = "An account with this email already exists. Please log in.";
+    } catch (error: unknown) {
+      const rawMessage =
+        error instanceof Error ? error.message : "An error occurred during authentication.";
+      let msg = rawMessage;
+      if (/already registered|already exists/i.test(rawMessage)) {
+        msg = "An account with this email already exists. Please log in or use Forgot Password.";
       }
+      setAuthError(msg);
       toast({ variant: "destructive", title: mode === "login" ? "Login Failed" : "Signup Failed", description: msg });
     } finally {
       setLoading(false);
@@ -187,84 +288,99 @@ const Auth = () => {
   };
 
   const handleForgotPassword = async () => {
-    if (!forgotEmail.trim()) {
-      toast({ variant: "destructive", title: "Please enter your email" });
+    const clean = forgotEmail.trim().toLowerCase();
+    setForgotError(null);
+    if (!clean || !clean.includes("@")) {
+      setForgotError("Please enter a valid registered email address.");
+      toast({ variant: "destructive", title: "Please enter a valid email" });
       return;
     }
     setLoading(true);
     try {
-      await sendPasswordReset(forgotEmail);
-      toast({ title: "Password reset email sent!", description: "Check your inbox for the reset instructions." });
+      await sendPasswordReset(clean);
+      toast({
+        title: "Password reset email sent!",
+        description: "Check your inbox (and Spam/Junk folder) for the reset link.",
+      });
       setForgotStep("sent");
-    } catch (error: any) {
-      toast({ variant: "destructive", title: "Error", description: error.message || "Failed to send reset link." });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Failed to send reset link.";
+      setForgotError(msg);
+      toast({ variant: "destructive", title: "Could Not Send Reset Link", description: msg });
     } finally {
       setLoading(false);
     }
   };
 
-  const handleAdminSecurityCheck = () => {
-    if (locked) {
-      toast({ variant: "destructive", title: "Locked!", description: "Too many attempts. Try again in 1 minute." });
-      return;
-    }
-    if (
-      secQ1.toLowerCase().trim() === SECURITY_ANSWERS.q1 &&
-      secQ2.toLowerCase().trim() === SECURITY_ANSWERS.q2
-    ) {
-      setAdminForgotStep("email");
-      setAttempts(0);
-      toast({ title: "Identity Verified", description: "You may now trigger admin password reset." });
-    } else {
-      const newAttempts = attempts + 1;
-      setAttempts(newAttempts);
-      if (newAttempts >= 3) {
-        setLocked(true);
-        setTimeout(() => setLocked(false), 60000);
-        toast({ variant: "destructive", title: "Locked!", description: "Too many failed attempts. Try again in 1 minute." });
-      } else {
-        toast({ variant: "destructive", title: "Incorrect answers", description: `${3 - newAttempts} attempts remaining` });
-      }
-    }
-  };
-
   const handleAdminResetPassword = async () => {
-    if (!adminEmailInput.trim()) {
-      toast({ variant: "destructive", title: "Please enter admin email" });
+    const clean = adminForgotEmail.trim().toLowerCase();
+    setAdminForgotError(null);
+    if (!clean || !clean.includes("@")) {
+      setAdminForgotError("Please enter a valid admin email address.");
       return;
     }
-    if (
-      adminEmailInput.toLowerCase().trim() !== ADMIN_EMAIL &&
-      adminEmailInput.toLowerCase().trim() !== "mohamadosiullah@gmail.com"
-    ) {
-      toast({ variant: "destructive", title: "Unauthorized", description: "This email is not recognized as an admin email." });
+    if (!ADMIN_EMAILS.some((admin) => admin.toLowerCase() === clean)) {
+      const msg = "This email is not registered as an administrator email.";
+      setAdminForgotError(msg);
+      toast({ variant: "destructive", title: "Unauthorized Email", description: msg });
       return;
     }
     setLoading(true);
     try {
-      await sendPasswordReset(adminEmailInput);
-      toast({ title: "Admin reset email sent!", description: "Check admin inbox for password reset instructions." });
+      await sendPasswordReset(clean);
+      toast({
+        title: "Admin Reset Link Sent!",
+        description: `Check ${clean} (and Spam/Junk folder) for the password reset link.`,
+      });
       setAdminForgotStep("sent");
-    } catch (error: any) {
-      toast({ variant: "destructive", title: "Error", description: error.message });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Failed to send admin reset link.";
+      setAdminForgotError(msg);
+      toast({ variant: "destructive", title: "Could Not Send Admin Reset Link", description: msg });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCompletePasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecoveryError(null);
+    if (newPassword.length < 6) {
+      setRecoveryError("Password must be at least 6 characters.");
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setRecoveryError("Passwords do not match.");
+      return;
+    }
+    setLoading(true);
+    try {
+      await completePasswordReset(newPassword);
+      setNewPassword("");
+      setConfirmNewPassword("");
+      toast({
+        title: "Password Updated!",
+        description: "Your new password is saved. You are now logged in to StudySpark.",
+      });
+      navigate("/dashboard", { replace: true });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Could not update password.";
+      setRecoveryError(msg);
+      toast({ variant: "destructive", title: "Reset Failed", description: msg });
     } finally {
       setLoading(false);
     }
   };
 
   const handleGoogleSignIn = async () => {
+    setAuthError(null);
     try {
       await signInWithGoogle(referralCode.trim() || undefined);
-    } catch (error: any) {
-      console.error("Google sign-in error:", error);
-      toast({ variant: "destructive", title: "Google Sign-In Failed", description: error.message || "Could not complete sign in." });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Could not complete sign in.";
+      setAuthError(msg);
+      toast({ variant: "destructive", title: "Google Sign-In Failed", description: msg });
     }
-  };
-
-  const handleFillAdmin = () => {
-    setEmail("mdasiullah195@gmail.com");
-    setPassword("Mohamad@786");
-    toast({ title: "Admin credentials loaded" });
   };
 
   return (
@@ -299,38 +415,24 @@ const Auth = () => {
                 ? "Welcome Back"
                 : mode === "signup"
                 ? "Create New Account"
-                : mode === "forgot"
-                ? "Reset Password"
-                : "Admin Password Reset"}
+                : mode === "reset-password"
+                ? "Set New Password"
+                : mode === "admin-forgot"
+                ? "Admin Password Reset"
+                : "Reset Password"}
             </h1>
             <p className="text-muted-foreground mt-1.5 text-xs sm:text-sm">
               {mode === "login"
                 ? "Log in to access your notes, favorites, and study community"
                 : mode === "signup"
                 ? "Fill in your details below to register your student profile"
-                : "Enter your registered email to receive password reset link"}
+                : mode === "reset-password"
+                ? "Create a strong new password for your StudySpark account"
+                : mode === "admin-forgot"
+                ? "Send a secure password reset link to your authorized admin email"
+                : "Enter your registered email to receive a password reset link"}
             </p>
           </div>
-
-          {/* Quick Admin Fill Helper (Login Only) */}
-          {mode === "login" && (
-            <motion.div
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="mb-4 flex items-center justify-between p-3 rounded-xl border border-accent/20 bg-accent/5 text-xs text-muted-foreground shadow-xs"
-            >
-              <span className="flex items-center gap-1.5 font-medium text-foreground">
-                <Sparkles className="h-3.5 w-3.5 text-accent" /> Admin Access
-              </span>
-              <button
-                type="button"
-                onClick={handleFillAdmin}
-                className="text-accent font-semibold hover:underline cursor-pointer"
-              >
-                Auto-Fill Admin Credentials
-              </button>
-            </motion.div>
-          )}
 
           {(mode === "login" || mode === "signup") && (
             <motion.form
@@ -338,6 +440,100 @@ const Auth = () => {
               onSubmit={handleSubmit}
               className="space-y-4 rounded-3xl border border-border bg-card p-6 sm:p-8 shadow-xl backdrop-blur-sm"
             >
+              {authError && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-medium leading-relaxed">{authError}</p>
+                    {mode === "login" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForgotEmail(email.trim());
+                          setForgotError(null);
+                          setAuthError(null);
+                          setMode("forgot");
+                          setForgotStep("email");
+                        }}
+                        className="font-semibold underline hover:opacity-80 cursor-pointer"
+                      >
+                        Reset password via email
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Legacy Database Profile Found -> Prompt to Reset Old Password */}
+              {mode === "login" &&
+                profileCheckStatus === "found" &&
+                checkedEmail === email.trim().toLowerCase() && (
+                  <div
+                    className={`rounded-xl border p-3.5 text-xs space-y-2 ${
+                      inlineResetSentTo === checkedEmail
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : loginFailedForExisting
+                        ? "border-amber-500/50 bg-amber-500/15 text-amber-900 dark:text-amber-200"
+                        : "border-accent/30 bg-accent/10 text-foreground"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      {inlineResetSentTo === checkedEmail ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <Info className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                      )}
+                      <div className="space-y-1.5 flex-1">
+                        {inlineResetSentTo === checkedEmail ? (
+                          <>
+                            <p className="font-bold">Password reset link sent!</p>
+                            <p className="leading-relaxed opacity-90">
+                              A reset link has been sent to <strong>{inlineResetSentTo}</strong>. Open your
+                              email (check Spam/Junk too), reset your password, and then log in.
+                            </p>
+                            <button
+                              type="button"
+                              disabled={inlineResetSending}
+                              onClick={() => handleSendInlineResetLink(checkedEmail)}
+                              className="font-semibold underline hover:opacity-80 cursor-pointer disabled:opacity-50"
+                            >
+                              {inlineResetSending ? "Sending..." : "Didn't get it? Send link again"}
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <p className="font-bold">
+                              {loginFailedForExisting
+                                ? "Old Password Reset Required"
+                                : "Existing Profile Found in Our Database"}
+                            </p>
+                            <p className="leading-relaxed opacity-90">
+                              Because our old database was replaced, old passwords were cleared. Please reset
+                              your old password first, then log in to your account.
+                            </p>
+                            <button
+                              type="button"
+                              disabled={inlineResetSending}
+                              onClick={() => handleSendInlineResetLink(checkedEmail)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-foreground px-3 py-1.5 text-[11px] font-semibold text-background hover:opacity-90 cursor-pointer disabled:opacity-50"
+                            >
+                              {inlineResetSending ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" /> Sending reset link...
+                                </>
+                              ) : (
+                                "Click here to send reset link to your email"
+                              )}
+                            </button>
+                          </>
+                        )}
+                        {inlineResetError && (
+                          <p className="text-destructive font-medium pt-0.5">{inlineResetError}</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
               {/* Sign Up Specific Fields: Full Name, Contact Number, Class, Favorite Subject */}
               {mode === "signup" && (
                 <motion.div
@@ -469,10 +665,27 @@ const Auth = () => {
                     required
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setEmail(next);
+                      setLoginFailedForExisting(false);
+                      setInlineResetError(null);
+                      if (next.trim().toLowerCase() !== checkedEmail) {
+                        setProfileCheckStatus("idle");
+                        setInlineResetSentTo(null);
+                      }
+                    }}
+                    onBlur={() => {
+                      if (mode === "login") {
+                        checkEmailInDatabase(email);
+                      }
+                    }}
                     placeholder="you@email.com"
-                    className="h-10 w-full rounded-xl border border-input bg-background pl-9 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring shadow-xs"
+                    className="h-10 w-full rounded-xl border border-input bg-background pl-9 pr-9 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring shadow-xs"
                   />
+                  {mode === "login" && profileCheckStatus === "checking" && (
+                    <Loader2 className="absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-muted-foreground" />
+                  )}
                 </div>
               </div>
 
@@ -549,6 +762,8 @@ const Auth = () => {
                   <button
                     type="button"
                     onClick={() => {
+                      setForgotEmail(email.trim());
+                      setForgotError(null);
                       setMode("forgot");
                       setForgotStep("email");
                     }}
@@ -559,10 +774,15 @@ const Auth = () => {
                   <button
                     type="button"
                     onClick={() => {
+                      const typed = email.trim().toLowerCase();
+                      setAdminForgotEmail(
+                        ADMIN_EMAILS.some((a) => a.toLowerCase() === typed)
+                          ? typed
+                          : ADMIN_EMAILS[0] || ""
+                      );
+                      setAdminForgotError(null);
+                      setAdminForgotStep("email");
                       setMode("admin-forgot");
-                      setAdminForgotStep("security");
-                      setAttempts(0);
-                      setLocked(false);
                     }}
                     className="text-muted-foreground hover:text-foreground flex items-center gap-1 cursor-pointer"
                   >
@@ -611,7 +831,10 @@ const Auth = () => {
                 {mode === "login" ? "Don't have an account?" : "Already have an account?"}{" "}
                 <button
                   type="button"
-                  onClick={() => setMode(mode === "login" ? "signup" : "login")}
+                  onClick={() => {
+                    setAuthError(null);
+                    setMode(mode === "login" ? "signup" : "login");
+                  }}
                   className="text-accent font-bold hover:underline cursor-pointer"
                 >
                   {mode === "login" ? "Sign Up Free" : "Log In"}
@@ -629,6 +852,12 @@ const Auth = () => {
             >
               {forgotStep === "email" && (
                 <>
+                  {forgotError && (
+                    <div className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <p className="leading-relaxed">{forgotError}</p>
+                    </div>
+                  )}
                   <div>
                     <label className="mb-1.5 block text-xs font-semibold text-foreground">Registered Email</label>
                     <div className="relative">
@@ -637,7 +866,10 @@ const Auth = () => {
                         type="email"
                         required
                         value={forgotEmail}
-                        onChange={(e) => setForgotEmail(e.target.value)}
+                        onChange={(e) => {
+                          setForgotEmail(e.target.value);
+                          setForgotError(null);
+                        }}
                         placeholder="Enter your registered email"
                         className="h-10 w-full rounded-xl border border-input bg-background pl-9 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                       />
@@ -653,17 +885,35 @@ const Auth = () => {
                 </>
               )}
               {forgotStep === "sent" && (
-                <div className="text-center py-4">
-                  <Mail className="mx-auto h-12 w-12 text-accent mb-3 animate-bounce" />
+                <div className="text-center py-3 space-y-2.5">
+                  <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-500" />
                   <p className="text-foreground font-bold text-sm">Check your inbox!</p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    We sent password reset instructions to <strong>{forgotEmail}</strong>.
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    If an account exists for <strong>{forgotEmail.trim().toLowerCase()}</strong>, we sent a
+                    password reset link. Open the link to set a new password, then log in.
                   </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Don&apos;t see it? Check your <strong>Spam / Junk</strong> folder and wait 1–2 minutes.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => handleForgotPassword()}
+                    className="text-xs font-semibold text-accent hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    {loading ? "Sending..." : "Resend reset email"}
+                  </button>
+                  {forgotError && (
+                    <p className="text-xs text-destructive font-medium">{forgotError}</p>
+                  )}
                 </div>
               )}
               <button
                 type="button"
-                onClick={() => setMode("login")}
+                onClick={() => {
+                  setForgotError(null);
+                  setMode("login");
+                }}
                 className="w-full text-center text-xs text-accent font-semibold hover:underline mt-2 cursor-pointer"
               >
                 Back to Login
@@ -671,92 +921,195 @@ const Auth = () => {
             </motion.div>
           )}
 
-          {/* Admin Forgot Password (Security Questions) */}
+          {/* Admin Password Reset (email-link verification only) */}
           {mode === "admin-forgot" && (
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               className="space-y-4 rounded-3xl border border-border bg-card p-6 sm:p-8 shadow-xl"
             >
-              <div className="flex items-center gap-2 text-amber-500 font-bold text-xs">
-                <ShieldAlert className="h-4 w-4" /> Admin Identity Verification
+              <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-xs">
+                <ShieldAlert className="h-4 w-4" /> Authorized Admin Password Reset
               </div>
-
-              {adminForgotStep === "security" && (
-                <>
-                  <p className="text-xs text-muted-foreground">Answer the security questions to verify administrator authority:</p>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-foreground">
-                      Security Question 1: What is your nickname?
-                    </label>
-                    <input
-                      type="text"
-                      value={secQ1}
-                      onChange={(e) => setSecQ1(e.target.value)}
-                      placeholder="Answer..."
-                      className="h-10 w-full rounded-xl border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-foreground">
-                      Security Question 2: Name of your parent/mentor?
-                    </label>
-                    <input
-                      type="text"
-                      value={secQ2}
-                      onChange={(e) => setSecQ2(e.target.value)}
-                      placeholder="Answer..."
-                      className="h-10 w-full rounded-xl border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                    />
-                  </div>
-                  <Button
-                    onClick={handleAdminSecurityCheck}
-                    disabled={locked}
-                    className="w-full gradient-spark text-spark-foreground font-semibold border-0 h-10 rounded-xl"
-                  >
-                    Verify Admin Identity
-                  </Button>
-                </>
-              )}
 
               {adminForgotStep === "email" && (
                 <>
+                  {adminForgotError && (
+                    <div className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <p className="leading-relaxed">{adminForgotError}</p>
+                    </div>
+                  )}
                   <div>
-                    <label className="mb-1 block text-xs font-semibold text-foreground">Admin Email Address</label>
-                    <input
-                      type="email"
-                      value={adminEmailInput}
-                      onChange={(e) => setAdminEmailInput(e.target.value)}
-                      placeholder="mdasiullah195@gmail.com"
-                      className="h-10 w-full rounded-xl border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                    />
+                    <label className="mb-1.5 block text-xs font-semibold text-foreground">
+                      Admin Email Address
+                    </label>
+                    <div className="relative">
+                      <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                      <input
+                        type="email"
+                        required
+                        value={adminForgotEmail}
+                        onChange={(e) => {
+                          setAdminForgotEmail(e.target.value);
+                          setAdminForgotError(null);
+                        }}
+                        placeholder="mdasiullah195@gmail.com"
+                        className="h-10 w-full rounded-xl border border-input bg-background pl-9 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
                   </div>
                   <Button
                     onClick={handleAdminResetPassword}
                     disabled={loading}
                     className="w-full gradient-spark text-spark-foreground font-semibold border-0 h-10 rounded-xl"
                   >
-                    {loading ? "Sending..." : "Trigger Admin Password Reset"}
+                    {loading ? "Sending..." : "Send Admin Reset Link"}
                   </Button>
                 </>
               )}
 
               {adminForgotStep === "sent" && (
-                <div className="text-center py-4">
-                  <CheckCircle2 className="mx-auto h-12 w-12 text-green-500 mb-2" />
-                  <p className="text-foreground font-bold text-sm">Admin Reset Email Sent</p>
-                  <p className="text-xs text-muted-foreground mt-1">Please check your admin mailbox for password reset instructions.</p>
+                <div className="text-center py-3 space-y-2.5">
+                  <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-500" />
+                  <p className="text-foreground font-bold text-sm">Admin Reset Link Sent!</p>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    If <strong>{adminForgotEmail.trim().toLowerCase()}</strong> is registered in
+                    Supabase Authentication, a reset link has been sent. Open it to set a new
+                    password, then log in.
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Don&apos;t see it? Check <strong>Spam / Junk</strong> folder and wait 1–2 minutes.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => handleAdminResetPassword()}
+                    className="text-xs font-semibold text-accent hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    {loading ? "Sending..." : "Resend admin reset email"}
+                  </button>
+                  {adminForgotError && (
+                    <p className="text-xs text-destructive font-medium">{adminForgotError}</p>
+                  )}
                 </div>
               )}
 
               <button
                 type="button"
-                onClick={() => setMode("login")}
+                onClick={() => {
+                  setAdminForgotError(null);
+                  setMode("login");
+                }}
                 className="w-full text-center text-xs text-accent font-semibold hover:underline mt-2 cursor-pointer"
               >
                 Back to Login
               </button>
             </motion.div>
+          )}
+
+          {/* Set New Password (after clicking email reset link) */}
+          {mode === "reset-password" && (
+            <motion.form
+              onSubmit={handleCompletePasswordReset}
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              className="space-y-4 rounded-3xl border border-border bg-card p-6 sm:p-8 shadow-xl"
+            >
+              {authLoading ? (
+                <div className="py-6 text-center space-y-2">
+                  <Loader2 className="mx-auto h-8 w-8 animate-spin text-accent" />
+                  <p className="text-xs text-muted-foreground">Verifying your password reset link...</p>
+                </div>
+              ) : !user ? (
+                <div className="py-4 text-center space-y-3">
+                  <AlertCircle className="mx-auto h-10 w-10 text-destructive" />
+                  <p className="text-sm font-bold text-foreground">Reset Link Expired or Invalid</p>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    Please request a fresh password reset email and open the newest link.
+                  </p>
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      clearPasswordRecovery();
+                      setForgotStep("email");
+                      setForgotError(null);
+                      setMode("forgot");
+                    }}
+                    className="w-full gradient-spark text-spark-foreground font-semibold border-0 h-10 rounded-xl"
+                  >
+                    Request New Reset Link
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  {recoveryError && (
+                    <div className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <p className="leading-relaxed">{recoveryError}</p>
+                    </div>
+                  )}
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-foreground">
+                      New Password <span className="text-destructive">*</span>
+                    </label>
+                    <div className="relative">
+                      <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                      <input
+                        required
+                        type={showNewPassword ? "text" : "password"}
+                        minLength={6}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="At least 6 characters"
+                        className="h-10 w-full rounded-xl border border-input bg-background pl-9 pr-10 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPassword(!showNewPassword)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                      >
+                        {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-foreground">
+                      Confirm New Password <span className="text-destructive">*</span>
+                    </label>
+                    <div className="relative">
+                      <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                      <input
+                        required
+                        type={showNewPassword ? "text" : "password"}
+                        minLength={6}
+                        value={confirmNewPassword}
+                        onChange={(e) => setConfirmNewPassword(e.target.value)}
+                        placeholder="Re-enter your new password"
+                        className="h-10 w-full rounded-xl border border-input bg-background pl-9 pr-3 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                  </div>
+                  <Button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full gradient-spark text-spark-foreground font-semibold border-0 h-11 rounded-xl"
+                  >
+                    {loading ? "Saving..." : "Save New Password & Log In"}
+                  </Button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  clearPasswordRecovery();
+                  setMode("login");
+                }}
+                className="w-full text-center text-xs text-accent font-semibold hover:underline mt-2 cursor-pointer"
+              >
+                Back to Login
+              </button>
+            </motion.form>
           )}
         </motion.div>
       </div>

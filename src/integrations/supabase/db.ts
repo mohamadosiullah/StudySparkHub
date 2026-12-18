@@ -135,6 +135,23 @@ export async function getUserProfile(userId: string): Promise<UserProfile | null
   }
 }
 
+export async function checkProfileExistsByEmail(email: string): Promise<boolean> {
+  const clean = email.trim().toLowerCase();
+  if (!clean || !clean.includes("@")) return false;
+  try {
+    const escaped = clean.replace(/[\\%_]/g, "\\$&");
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("email")
+      .ilike("email", escaped)
+      .limit(5);
+    if (error || !Array.isArray(data)) return false;
+    return data.some((row) => (row.email || "").trim().toLowerCase() === clean);
+  } catch {
+    return false;
+  }
+}
+
 export async function generateNextUniqueSsid(): Promise<string> {
   try {
     const { data } = await supabase.from("profiles").select("ssid");
